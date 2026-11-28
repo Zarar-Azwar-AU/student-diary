@@ -119,36 +119,27 @@ curl -sS "https://student-diary.<your-subdomain>.workers.dev/api/me" \
 
 The Worker name in `wrangler.toml` is `student-diary`. Cloudflare will show the real `*.workers.dev` host after deploy.
 
-## Option B — static app on Vercel, API on Cloudflare
+## Option B — app and API on Vercel
 
-Deploy the Worker with Option A first. The Vercel project only builds the SPA and proxies `/api`.
+`vercel.json` builds the Vite client and serves `/api` from `api/[[...path]].ts`. That function runs the same permission checks as the Worker, with the in-memory demo repository. The browser keeps calling relative `/api`. Leave `VITE_API_BASE_URL` empty.
 
-`vercel.json` already sets:
+Demo data is seeded on the function instance. A later cold start loads the seed again. Option A is the path that keeps D1 data across restarts.
 
-- `$schema`
-- `installCommand`: `npm ci`
-- `buildCommand`: `npm run build:client`
-- `outputDirectory`: `dist/client`
-- rewrite `/api/:path*` → `https://student-diary-api.<your-subdomain>.workers.dev/api/:path*`
-- SPA fallback to `/index.html`
-
-**Replace** `https://student-diary-api.<your-subdomain>.workers.dev` with the Worker origin from Option A. Do not point it at a third-party host. The browser keeps calling relative `/api`, so this file is the place the origin is configured. `VITE_API_BASE_URL` can override that at build time if you intentionally want the browser to call the Worker directly; leave it empty for the rewrite.
-
-Vercel project settings, if you set them in the dashboard as well:
+`npm ci` on npm 10.9 fails because Vite’s optional `@types/node` peer is newer than the lockfile, so the install command is `npm ci --legacy-peer-deps`.
 
 | Setting | Value |
 | --- | --- |
 | Framework | Vite |
-| Install command | `npm ci` |
+| Install command | `npm ci --legacy-peer-deps` |
 | Build command | `npm run build:client` |
 | Output directory | `dist/client` |
 | Node.js | 22.x |
 
 `package.json` already sets `"engines": { "node": "22.x" }`.
 
-### Verify the rewrite
+### Verify the deployment
 
-Use the Vercel URL, not the Worker URL. Both calls should return JSON from the Worker (`data` or `error`), not the SPA `index.html`.
+Use the Vercel URL. Both calls should return JSON (`data` or `error`), not the SPA `index.html`.
 
 ```bash
 APP="https://<your-vercel-app>.vercel.app"
