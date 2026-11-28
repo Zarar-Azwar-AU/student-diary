@@ -1,4 +1,4 @@
-import { handleNode, type NodeApiRequest, type NodeApiResponse } from '../server/node-api'
+import { handleNode, type NodeApiRequest, type NodeApiResponse } from './node-api'
 
 export const config = {
   api: {
