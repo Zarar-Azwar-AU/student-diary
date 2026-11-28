@@ -6845,9 +6845,18 @@ function requestBody(req) {
   if (Buffer.isBuffer(req.body)) return req.body.toString("utf8");
   return JSON.stringify(req.body);
 }
+function apiPath(req) {
+  const raw = req.url || "/";
+  const parsed = new URL(raw, "https://student-diary.local");
+  if (parsed.pathname === "/api" || parsed.pathname.startsWith("/api/")) return parsed.pathname + parsed.search;
+  const slug = req.query?.path;
+  const parts = Array.isArray(slug) ? slug : typeof slug === "string" && slug ? [slug] : [];
+  const pathname = parts.length ? `/api/${parts.map((part) => encodeURIComponent(part)).join("/")}` : parsed.pathname;
+  return pathname + parsed.search;
+}
 async function toWebRequest(req) {
   const host = headerValue(req.headers.host) || "student-diary.vercel.app";
-  const url = new URL(req.url || "/", `https://${host}`);
+  const url = new URL(apiPath(req), `https://${host}`);
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     const joined = headerValue(value);

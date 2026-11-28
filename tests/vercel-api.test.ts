@@ -2,7 +2,13 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { handleNode, type NodeApiResponse } from '../server/node-api'
 import { IDS } from '../worker/src/seed/ids'
 
-function call(method: string, path: string, userId?: string, body?: unknown) {
+function call(
+  method: string,
+  path: string,
+  userId?: string,
+  body?: unknown,
+  query?: Record<string, string | string[]>,
+) {
   const headers: Record<string, string> = { host: 'diary.test', accept: 'application/json' }
   if (userId) headers['x-demo-user-id'] = userId
   if (body !== undefined) headers['content-type'] = 'application/json'
@@ -21,7 +27,7 @@ function call(method: string, path: string, userId?: string, body?: unknown) {
       payload = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk
     },
   }
-  return handleNode({ method, url: path, headers, body }, res).then(() => ({
+  return handleNode({ method, url: path, headers, body, query }, res).then(() => ({
     status,
     json: JSON.parse(payload) as { data?: Record<string, unknown>; error?: { code: string } },
   }))
@@ -31,6 +37,13 @@ describe('vercel demo api', () => {
   beforeAll(async () => {
     const health = await call('GET', '/api/health')
     expect(health.status).toBe(200)
+  })
+
+  it('rebuilds a nested API path from the Vercel catch-all query', async () => {
+    const profiles = await call('GET', '/demo/profiles', undefined, undefined, { path: ['demo', 'profiles'] })
+    expect(profiles.status).toBe(200)
+    const list = (profiles.json.data?.profiles as { id: string }[]) ?? []
+    expect(list.some((profile) => profile.id === IDS.claire)).toBe(true)
   })
 
   it('serves health and demo profiles without a user', async () => {
