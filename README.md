@@ -121,7 +121,7 @@ The Worker name in `wrangler.toml` is `student-diary`. Cloudflare will show the 
 
 ## Option B — app and API on Vercel
 
-`vercel.json` builds the Vite client and bundles `/api` from `server/vercel-entry.ts`. That function runs the same permission checks as the Worker, with the in-memory demo repository. The browser keeps calling relative `/api`. Leave `VITE_API_BASE_URL` empty.
+`vercel.json` builds the Vite client and bundles the API into `api/index.js`. A rewrite sends every `/api/...` path to that function, which runs the same permission checks as the Worker against the in-memory demo repository. The browser keeps calling relative `/api`. Leave `VITE_API_BASE_URL` empty.
 
 Demo data is seeded on the function instance. A later cold start loads the seed again. Option A is the path that keeps D1 data across restarts.
 

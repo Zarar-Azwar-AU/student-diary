@@ -13,7 +13,7 @@
     "dev:client": "vite --host 0.0.0.0 --port 5173",
     "build": "npm run typecheck && npm run build:client && npm run build:worker",
     "build:client": "vite build --config vite.spa.config.ts",
-    "build:api": "esbuild server/vercel-entry.ts --bundle --platform=node --format=esm --target=node22 --outfile=api/[...path].js",
+    "build:api": "esbuild server/vercel-entry.ts --bundle --platform=node --format=esm --target=node22 --outfile=api/index.js",
     "build:vercel": "npm run build:client && npm run build:api",
     "build:worker": "esbuild worker/src/index.ts --bundle --format=esm --platform=neutral --outfile=dist/worker/index.js --conditions=worker",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
