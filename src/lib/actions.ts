@@ -167,17 +167,19 @@ export async function createKudos(data: Record<string, unknown>) {
 }
 
 export async function createAnnouncement(data: Record<string, unknown>) {
-  await addDoc(collection(db, 'announcements'), { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data })
+  const ref = doc(collection(db, 'announcements'))
+  await setDoc(ref, { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data })
+  return ref.id
 }
 
 export async function markRead(id: string) {
   await updateDoc(doc(db, 'notifications', id), { readAt: new Date().toISOString() })
 }
 
-export async function notifyMany(rows: { uid: string; classId?: string | null; priority: string; title: string; body: string; href: string }[]) {
+export async function notifyMany(rows: { uid: string; classId?: string | null; kind?: 'circular' | 'meeting' | 'fyi' | 'urgent'; priority: string; title: string; body: string; href: string }[]) {
   const batch = writeBatch(db)
   for (const row of rows) {
-    batch.set(doc(collection(db, 'notifications')), {
+    const notice: Record<string, unknown> = {
       schoolId: SCHOOL_ID,
       readAt: null,
       deliveryLabel: SIMULATED,
@@ -185,7 +187,9 @@ export async function notifyMany(rows: { uid: string; classId?: string | null; p
       classId: row.classId ?? null,
       ...row,
       body: `${row.body} ${SIMULATED}`,
-    })
+    }
+    if (!row.kind) delete notice.kind
+    batch.set(doc(collection(db, 'notifications')), notice)
   }
   if (rows.length) await batch.commit()
 }

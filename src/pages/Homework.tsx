@@ -1,6 +1,6 @@
 import confetti from 'canvas-confetti'
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Badge, Card, Field, inputClass, statusTone, useToast } from '../components/ui'
 import { completeHomework, createHomework, flagSubmission, sendMessage } from '../lib/actions'
@@ -64,6 +64,7 @@ function Composer() {
   const toast = useToast()
   const [form, setForm] = useState({ subject: 'Mathematics', title: '', instructions: '', dueAt: '', classId: profile?.classIds[0] ?? '' })
   const [file, setFile] = useState<File | null>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const [posting, setPosting] = useState(false)
   return (
@@ -75,7 +76,18 @@ function Composer() {
         const students = school.students.filter((student) => student.classId === form.classId).map((student) => student.id)
         setPosting(true)
         void createHomework({ ...form, teacherId: uid ?? '', dueAt: new Date(form.dueAt).toISOString(), studentIds: students, file })
-          .then(() => { toast('Homework posted. Families will see it in the diary. No email was sent.'); school.refresh(); setForm({ ...form, title: '', instructions: '' }); setFile(null) })
+          .then((id) => {
+            const dueAt = new Date(form.dueAt).toISOString()
+            school.insertHomework({
+              id, schoolId: 'oakridge', classId: form.classId, teacherId: uid ?? '', subject: form.subject, title: form.title.trim(),
+              instructions: form.instructions.trim(), dueAt, imageDataUrl: null, createdAt: new Date().toISOString(),
+            }, students.map((studentId) => ({ homeworkId: id, studentId, state: 'pending' as const, completedAt: null, flagReason: null })))
+            toast('Homework posted. Families will see it in the diary. No email was sent.')
+            setForm({ ...form, title: '', instructions: '' })
+            setFile(null)
+            if (fileInput.current) fileInput.current.value = ''
+            school.refresh()
+          })
           .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not post.'))
           .finally(() => setPosting(false))
       }}>
@@ -84,7 +96,7 @@ function Composer() {
         <Field label="Title"><input className={inputClass} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></Field>
         <Field label="Instructions"><textarea className={inputClass} value={form.instructions} onChange={(event) => setForm({ ...form, instructions: event.target.value })} /></Field>
         <Field label="Due"><input type="datetime-local" className={inputClass} value={form.dueAt} onChange={(event) => setForm({ ...form, dueAt: event.target.value })} /></Field>
-        <Field label="Photo under 1 MB"><input type="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp" onChange={(event) => {
+        <Field label="Photo under 1 MB"><input ref={fileInput} type="file" accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp" onChange={(event) => {
           const next = event.target.files?.[0] ?? null
           if (next && next.size >= 1024 * 1024) { setError('That image is 1 MB or larger.'); setFile(null); return }
           setError(''); setFile(next)

@@ -166,7 +166,7 @@ export interface NoticeDoc {
   schoolId: string
   uid: string
   classId?: string | null
-  kind?: 'question'
+  kind?: 'question' | 'circular' | 'meeting' | 'fyi' | 'urgent'
   priority: Priority
   title: string
   body: string

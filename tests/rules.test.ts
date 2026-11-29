@@ -250,4 +250,37 @@ describe('privacy boundaries from the live report', () => {
     await assertFails(getDoc(doc(stranger, 'meta/bootstrap')))
     await assertFails(getDocs(collection(stranger, 'meta')))
   })
+
+  it('writes reset rows only with the signed-in teacher id', async () => {
+    const tahira = env.authenticatedContext('teacher_tahira').firestore()
+    const homework = {
+      schoolId: 'oakridge', classId: 'class_5b', subject: 'Mathematics', title: 'Reset task',
+      instructions: 'Show the working in your notebook.', dueAt: '2026-12-02T00:00:00.000Z', imageDataUrl: null, createdAt: '2026-11-29T00:00:00.000Z',
+    }
+    await assertSucceeds(setDoc(doc(tahira, 'homework/reset_hw'), { ...homework, teacherId: 'teacher_tahira' }))
+    await assertFails(setDoc(doc(tahira, 'homework/reset_bad'), { ...homework, teacherId: 'uid_tahira' }))
+    await assertFails(setDoc(doc(tahira, 'notes/reset_bad'), { schoolId: 'oakridge', studentId: 'stu_saad', classId: 'class_5b', teacherId: 'uid_tahira', subject: 'Math', body: 'Placeholder author.', createdAt: '2026-11-29T00:00:00.000Z' }))
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'announcements/ann_real'), { schoolId: 'oakridge', scope: 'class', classId: 'class_5b', title: 'Library returns', body: 'Bring the books back tomorrow please.', requiresAck: false, authorId: 'teacher_tahira', createdAt: '2026-11-29T00:00:00.000Z' })
+    })
+    await assertFails(setDoc(doc(tahira, 'auditLogs/missing-circular'), { schoolId: 'oakridge', actorId: 'teacher_tahira', action: 'circular.publish', classId: 'class_5b', announcementId: 'missing', detail: 'Library returns', createdAt: '2026-11-29T00:00:00.000Z' }))
+    await assertSucceeds(setDoc(doc(tahira, 'auditLogs/real-circular'), { schoolId: 'oakridge', actorId: 'teacher_tahira', action: 'circular.publish', classId: 'class_5b', announcementId: 'ann_real', detail: 'Library returns', createdAt: '2026-11-29T00:00:00.000Z' }))
+    const admin = env.authenticatedContext('admin_imran').firestore()
+    await assertFails(setDoc(doc(admin, 'announcements/ann_real/reads/parent_ayesha'), { readAt: '2026-11-29T00:00:00.000Z', signedAt: '2026-11-29T00:00:00.000Z', signature: 'Forged', studentId: 'stu_saad' }))
+  })
+
+  it('lets a principal send only structured notices', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'users/principal_parveen'), user('principal', {}))
+    })
+    const principal = env.authenticatedContext('principal_parveen').firestore()
+    await assertFails(setDoc(doc(principal, 'notifications/free'), { schoolId: 'oakridge', uid: 'parent_ayesha', priority: 'urgent', title: 'Come now', body: 'Free text', href: '/today', readAt: null, deliveryLabel: 'sim', createdAt: '2026-11-29T00:00:00.000Z' }))
+    await assertSucceeds(setDoc(doc(principal, 'notifications/urgent_ok'), {
+      schoolId: 'oakridge', uid: 'parent_ayesha', kind: 'urgent', priority: 'urgent', title: 'Urgent: Gate closes early',
+      body: 'The south gate closes at 14:00. In-app only. No email, SMS, or WhatsApp was sent.',
+      href: '/timeline', readAt: null, deliveryLabel: 'In-app only. No email, SMS, or WhatsApp was sent.', createdAt: '2026-11-29T00:00:00.000Z',
+    }))
+    const admin = env.authenticatedContext('admin_imran').firestore()
+    await assertFails(getDoc(doc(admin, 'notifications/urgent_ok')))
+  })
 })

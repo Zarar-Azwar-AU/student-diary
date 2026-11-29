@@ -9,7 +9,7 @@ import { useSession } from '../lib/session'
 import { SIMULATED } from '../lib/types'
 import { resetDemoData } from '../seed/reset'
 import { Badge, Card, Field, Modal, inputClass, statusTone, useToast } from '../components/ui'
-import { doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { arrayUnion, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 import { initializeApp, getApp } from 'firebase/app'
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth'
 
@@ -107,11 +107,12 @@ function AnnouncementForm() {
         const parentIds = scope === 'school'
           ? school.users.filter((user) => user.role === 'parent').map((user) => user.id)
           : [...new Set(school.students.filter((student) => student.classId === classId).flatMap((student) => student.parentUids))]
+        const published = title.trim()
         void createAnnouncement({
-          scope, classId, title, body, requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid,
-        }).then(() => notifyMany(parentIds.map((parentUid) => ({
-          uid: parentUid, classId, priority: requiresAck ? 'action' : 'fyi', title: `Circular: ${title}`, body: 'A new circular is in the diary.', href: '/circulars',
-        })))).then(() => audit(uid, 'circular.publish', title.trim(), { classId: scope === 'class' ? classId : null })).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() })
+          scope, classId, title: published, body, requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid,
+        }).then((announcementId) => notifyMany(parentIds.map((parentUid) => ({
+          uid: parentUid, classId, kind: 'circular' as const, priority: requiresAck ? 'action' : 'fyi', title: `Circular: ${published}`, body: 'A new circular is in the diary.', href: '/circulars',
+        }))).then(() => announcementId)).then((announcementId) => audit(uid, 'circular.publish', published, { classId: scope === 'class' ? classId : null, announcementId })).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() })
       }}>
         <input className={inputClass} placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
         <textarea className={inputClass} placeholder="Notice" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Notice" />
@@ -167,7 +168,7 @@ export function Meetings() {
             void createMeeting({
               classId: student.classId, title, studentId, parentId, teacherId: teacher, scheduledBy: uid,
               startsAt: start, endsAt: start, location, agenda: 'A short check-in.',
-            }).then(() => notifyMany([{ uid: parentId, classId: student.classId, priority: 'action', title: `Meeting: ${title}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])).then(() => audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id })).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() })
+            }).then(() => notifyMany([{ uid: parentId, classId: student.classId, kind: 'meeting', priority: 'action', title: `Meeting: ${title.trim()}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])).then(() => audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id })).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() })
           }}>
             <input className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
             <select className={inputClass} value={studentId} onChange={(event) => setStudentId(event.target.value)} aria-label="Student">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>
@@ -176,7 +177,7 @@ export function Meetings() {
             <input className={inputClass} value={location} onChange={(event) => setLocation(event.target.value)} aria-label="Location" />
             <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)} aria-label="Teacher">
               <option value="">Class teacher</option>
-              {school.users.filter((user) => user.role === 'teacher').map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
+              {uniquePeople(school.users.filter((user) => user.role === 'teacher')).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
             </select>
             <button className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white" type="submit">Send invitation</button>
           </form>
@@ -255,6 +256,15 @@ export function NotificationsPage() {
   )
 }
 
+function uniquePeople<T extends { id: string; email: string }>(rows: T[]) {
+  const byEmail = new Map<string, T>()
+  for (const row of rows) {
+    const current = byEmail.get(row.email)
+    if (!current || current.id.startsWith('uid_')) byEmail.set(row.email, row)
+  }
+  return [...new Map([...byEmail.values()].map((row) => [row.id, row])).values()]
+}
+
 export function AdminPage() {
   const school = useSchool()
   const { uid } = useSession()
@@ -263,8 +273,8 @@ export function AdminPage() {
   const [page, setPage] = useState(0)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const parents = school.users.filter((user) => user.role === 'parent')
-  const teachers = school.users.filter((user) => user.role === 'teacher')
+  const parents = uniquePeople(school.users.filter((user) => user.role === 'parent'))
+  const teachers = uniquePeople(school.users.filter((user) => user.role === 'teacher'))
   const [parentId, setParentId] = useState(parents[0]?.id ?? '')
   const [studentId, setStudentId] = useState(school.students[0]?.id ?? '')
   const [teacherId, setTeacherId] = useState(teachers[0]?.id ?? '')
@@ -315,10 +325,8 @@ export function AdminPage() {
             const parent = school.users.find((user) => user.id === parentId)
             const student = school.students.find((item) => item.id === studentId)
             if (!parent || !student || !uid) return
-            const childIds = [...new Set([...parent.childIds, student.id])]
-            const childClassIds = [...new Set([...parent.childClassIds, student.classId])]
-            void updateDoc(doc(db, 'users', parent.id), { childIds, childClassIds })
-              .then(() => updateDoc(doc(db, 'students', student.id), { parentUids: [...new Set([...student.parentUids, parent.id])] }))
+            void updateDoc(doc(db, 'users', parent.id), { childIds: arrayUnion(student.id), childClassIds: arrayUnion(student.classId) })
+              .then(() => updateDoc(doc(db, 'students', student.id), { parentUids: arrayUnion(parent.id) }))
               .then(() => audit(uid, 'guardian.link', `Linked ${parent.displayName} to ${student.fullName}`, { studentId: student.id, parentUid: parent.id }))
               .then(() => { toast('Guardian linked.'); school.refresh() })
               .catch(fail)
@@ -328,16 +336,16 @@ export function AdminPage() {
       <Card>
         <h2 className="font-semibold">Assign a teacher</h2>
         <div className="mt-2 grid gap-2 md:grid-cols-3">
-          <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)} aria-label="Teacher">{school.users.filter((user) => user.role === 'teacher').map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select>
+          <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)} aria-label="Teacher">{teachers.map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select>
           <select className={inputClass} value={classId} onChange={(event) => setClassId(event.target.value)} aria-label="Class">{school.classes.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={asLead} onChange={(event) => setAsLead(event.target.checked)} /> Set as lead</label>
           <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white disabled:opacity-60" disabled={!teacherId || !classId} onClick={() => {
             const teacher = school.users.find((user) => user.id === teacherId)
             const room = school.classes.find((item) => item.id === classId)
             if (!teacher || !room || !uid) return
-            const classUpdate: { teacherIds: string[]; leadTeacherId?: string } = { teacherIds: [...new Set([...room.teacherIds, teacher.id])] }
+            const classUpdate: { teacherIds: ReturnType<typeof arrayUnion>; leadTeacherId?: string } = { teacherIds: arrayUnion(teacher.id) }
             if (asLead) classUpdate.leadTeacherId = teacher.id
-            void updateDoc(doc(db, 'users', teacher.id), { classIds: [...new Set([...teacher.classIds, room.id])] })
+            void updateDoc(doc(db, 'users', teacher.id), { classIds: arrayUnion(room.id) })
               .then(() => updateDoc(doc(db, 'classes', room.id), classUpdate))
               .then(() => audit(uid, 'teacher.assign', `Assigned ${teacher.displayName} to ${room.name}`, { classId: room.id, teacherUid: teacher.id }))
               .then(() => { toast(asLead ? 'Teacher assigned as lead.' : 'Teacher assigned.'); school.refresh() })

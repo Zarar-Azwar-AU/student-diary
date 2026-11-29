@@ -1,5 +1,5 @@
 import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore'
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { db } from './firebase'
 import { diaryDay } from '../seed/bundle'
 import { useSession } from './session'
@@ -42,6 +42,7 @@ interface SchoolValue {
   users: WithId<UserProfile>[]
   auditLogs: WithId<AuditDoc>[]
   refresh: () => void
+  insertHomework: (item: WithId<HomeworkDoc>, rows: SubmissionDoc[]) => void
 }
 
 const SchoolContext = createContext<SchoolValue | null>(null)
@@ -56,7 +57,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   const [tick, setTick] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [data, setData] = useState<Omit<SchoolValue, 'loading' | 'error' | 'refresh' | 'today'> | null>(null)
+  const [data, setData] = useState<Omit<SchoolValue, 'loading' | 'error' | 'refresh' | 'today' | 'insertHomework'> | null>(null)
   const loaded = useRef(false)
   const [notifications, setNotifications] = useState<WithId<NoticeDoc>[]>([])
   const today = diaryDay()
@@ -183,6 +184,14 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     return () => { cancel = true }
   }, [profile, uid, tick])
 
+  const insertHomework = useCallback((item: WithId<HomeworkDoc>, rows: SubmissionDoc[]) => {
+    setData((current) => current ? {
+      ...current,
+      homework: [item, ...current.homework.filter((row) => row.id !== item.id)],
+      submissions: [...rows, ...current.submissions.filter((row) => row.homeworkId !== item.id)],
+    } : current)
+  }, [])
+
   const value = useMemo<SchoolValue>(() => ({
     loading,
     error,
@@ -202,7 +211,8 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     users: data?.users ?? [],
     auditLogs: data?.auditLogs ?? [],
     refresh: () => setTick((value) => value + 1),
-  }), [loading, error, today, data, notifications])
+    insertHomework,
+  }), [loading, error, today, data, notifications, insertHomework])
 
   return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>
 }

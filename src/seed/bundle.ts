@@ -333,11 +333,6 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
     body: 'Please return or renew borrowed books before the desk closes tomorrow.',
     createdAt: stamp(addDays(today, -1), 13, 15), importBatch: true,
   }
-  for (const [uid, user] of Object.entries(users)) {
-    if (user.role !== 'parent' || uid === ids.ayesha) continue
-    reads.push({ announcementId: 'ann_trip', uid, readAt: stamp(addDays(today, -1), 19, 0), signedAt: stamp(addDays(today, -1), 19, 2), signature: user.displayName, studentId: user.childIds[0] ?? null })
-  }
-
   meetings.meet_saad = {
     schoolId: SCHOOL_ID, classId: 'class_5b', title: 'Mid-term check-in for Saad', studentId: 'stu_saad', parentId: ids.ayesha, teacherId: ids.tahira, scheduledBy: ids.parveen,
     startsAt: stamp(addDays(today, 3), 15, 15), endsAt: stamp(addDays(today, 3), 15, 30), location: 'Room 104', agenda: 'Look at Saad’s fraction work and one goal for home.', response: 'pending', updatedAt: stamp(addDays(today, -1), 9, 0), importBatch: true,
@@ -348,12 +343,12 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
   }
 
   const notify = (id: string, doc: NoticeDoc, fromUid: string) => { notifications[id] = { ...doc, fromUid } }
-  notify('n_ayesha_sign', { schoolId: SCHOOL_ID, uid: ids.ayesha, priority: 'action', title: 'Signature needed', body: 'Midterm timetable is waiting for your acknowledgement. No email was sent.', href: '/circulars', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 8, 35) }, ids.parveen)
-  notify('n_ayesha_meet', { schoolId: SCHOOL_ID, uid: ids.ayesha, priority: 'action', title: 'Meeting invitation for Saad', body: 'Parveen Akhtar scheduled a check-in. Accept or decline in Meetings. No email was sent.', href: '/meetings', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 9, 5) }, ids.parveen)
+  notify('n_ayesha_sign', { schoolId: SCHOOL_ID, uid: ids.ayesha, kind: 'circular', priority: 'action', title: 'Circular: Midterm timetable', body: `Please acknowledge the midterm timetable. ${SIMULATED}`, href: '/circulars', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 8, 35) }, ids.parveen)
+  notify('n_ayesha_meet', { schoolId: SCHOOL_ID, uid: ids.ayesha, kind: 'meeting', priority: 'action', title: 'Meeting: Mid-term check-in for Saad', body: `Accept or decline in Meetings. ${SIMULATED}`, href: '/meetings', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 9, 5) }, ids.parveen)
   notify('n_saad_reply', { schoolId: SCHOOL_ID, uid: ids.saad, classId: 'class_5b', priority: 'fyi', title: 'Ms. Tahira replied', body: `Simplify after the improper fraction. ${SIMULATED}`, href: '/homework/hw_fractions', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 17, 6) }, ids.tahira)
   notify('n_tahira_q', { schoolId: SCHOOL_ID, uid: ids.tahira, classId: 'class_5b', kind: 'question', priority: 'action', title: 'Question from Saad Khan', body: `A private question on fractions. ${SIMULATED}`, href: '/homework/hw_fractions?student=stu_saad', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 16, 12) }, ids.saad)
-  notify('n_parveen_fyi', { schoolId: SCHOOL_ID, uid: ids.parveen, priority: 'fyi', title: 'Sports day notice is live', body: 'Families can read it in Circulars. No email was sent.', href: '/circulars', readAt: stamp(today, 8, 0), deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -5), 12, 5) }, ids.parveen)
-  notify('n_imran_fyi', { schoolId: SCHOOL_ID, uid: ids.imran, priority: 'fyi', title: 'Demo roster is loaded', body: 'You can replace it from Excel or reset it from this console.', href: '/admin', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(today, 7, 30) }, ids.parveen)
+  notify('n_parveen_fyi', { schoolId: SCHOOL_ID, uid: ids.parveen, kind: 'fyi', priority: 'fyi', title: 'Sports day notice is live', body: `Families can read it in Circulars. ${SIMULATED}`, href: '/circulars', readAt: stamp(today, 8, 0), deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -5), 12, 5) }, ids.parveen)
+  notify('n_imran_fyi', { schoolId: SCHOOL_ID, uid: ids.imran, kind: 'fyi', priority: 'fyi', title: 'Demo roster is loaded', body: `You can replace it from Excel or reset it from this console. ${SIMULATED}`, href: '/admin', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(today, 7, 30) }, ids.parveen)
 
   audit.audit_seed = { schoolId: SCHOOL_ID, actorId: ids.imran, action: 'demo.seed', detail: 'Fictional Oakridge roster loaded. No external messages were sent.', createdAt: stamp(today, 7, 0) }
 
