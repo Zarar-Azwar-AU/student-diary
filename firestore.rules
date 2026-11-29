@@ -1,0 +1,214 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function me() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : { role: '', classIds: [], childIds: [], childClassIds: [], studentId: null };
+    }
+    function role() {
+      return me().role;
+    }
+    function isRole(name) {
+      return signedIn() && role() == name;
+    }
+    function isAdmin() { return isRole('admin'); }
+    function isPrincipal() { return isRole('principal'); }
+    function isTeacher() { return isRole('teacher'); }
+    function isStudent() { return isRole('student'); }
+    function isParent() { return isRole('parent'); }
+    function teaches(classId) {
+      return isTeacher() && classId in me().classIds;
+    }
+    function parentOf(studentId) {
+      return isParent() && studentId in me().childIds;
+    }
+    function parentOfClass(classId) {
+      return isParent() && classId in me().childClassIds;
+    }
+    function ownStudent(studentId) {
+      return isStudent() && me().studentId == studentId;
+    }
+    function inMyClass(classId) {
+      return isStudent() && classId in me().classIds;
+    }
+    function adminImport() {
+      return isAdmin() && request.resource.data.keys().hasAny(['importBatch']) && request.resource.data.importBatch == true;
+    }
+    function bootstrapOpen() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/meta/bootstrap)
+        && get(/databases/$(database)/documents/meta/bootstrap).data.done == false
+        && get(/databases/$(database)/documents/meta/bootstrap).data.ownerUid == request.auth.uid;
+    }
+    function imageOk() {
+      return !request.resource.data.keys().hasAny(['imageDataUrl'])
+        || request.resource.data.imageDataUrl == null
+        || (
+          request.resource.data.imageDataUrl is string
+          && request.resource.data.imageDataUrl.size() < 700000
+          && request.resource.data.imageDataUrl.matches('^data:image/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    match /meta/{id} {
+      allow read: if signedIn();
+      allow create: if id == 'bootstrap'
+        && signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.done == false;
+      allow update: if id == 'bootstrap'
+        && signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && resource.data.done == false
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    match /schools/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if isAdmin() || (
+        request.auth.uid == uid
+        && bootstrapOpen()
+        && request.resource.data.role == 'admin'
+        && request.resource.data.email == request.auth.token.email
+      );
+      allow delete: if isAdmin();
+      allow update: if isAdmin() || (
+        request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.classIds == resource.data.classIds
+        && request.resource.data.childIds == resource.data.childIds
+        && request.resource.data.childClassIds == resource.data.childClassIds
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.schoolId == resource.data.schoolId
+      );
+    }
+
+    match /classes/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /students/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(id) || parentOf(id)
+      );
+      allow write: if isAdmin();
+    }
+
+    match /attendance/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
+      );
+      allow create, update: if teaches(request.resource.data.classId) || adminImport();
+      allow delete: if isAdmin();
+    }
+
+    match /homework/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
+      );
+      allow create, update: if imageOk() && (teaches(request.resource.data.classId) || adminImport());
+      allow delete: if isAdmin() || teaches(resource.data.classId);
+
+      match /submissions/{studentId} {
+        function hw() {
+          return get(/databases/$(database)/documents/homework/$(id)).data;
+        }
+        allow read: if signedIn() && (
+          isAdmin() || isPrincipal() || teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId)
+        );
+        allow create, update: if ownStudent(studentId) || teaches(hw().classId) || adminImport();
+        allow delete: if isAdmin();
+      }
+
+      match /threads/{studentId} {
+        function hw() {
+          return get(/databases/$(database)/documents/homework/$(id)).data;
+        }
+        allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin();
+        allow delete: if isAdmin();
+
+        match /messages/{msgId} {
+          allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin();
+          allow create: if (
+            (ownStudent(studentId) || teaches(hw().classId)) && request.resource.data.authorId == request.auth.uid
+          ) || adminImport();
+          allow delete: if isAdmin();
+        }
+      }
+    }
+
+    match /notes/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
+      );
+      allow create, update: if teaches(request.resource.data.classId) || adminImport();
+      allow delete: if isAdmin();
+    }
+
+    match /kudos/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
+      );
+      allow create: if teaches(request.resource.data.classId) || adminImport();
+      allow delete: if isAdmin();
+    }
+
+    match /announcements/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal()
+        || resource.data.scope == 'school'
+        || teaches(resource.data.classId)
+        || inMyClass(resource.data.classId)
+        || parentOfClass(resource.data.classId)
+      );
+      allow create, update: if isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId)) || adminImport();
+      allow delete: if isAdmin() || isPrincipal();
+
+      match /reads/{uid} {
+        allow read: if signedIn();
+        allow write: if request.auth.uid == uid || isAdmin();
+      }
+    }
+
+    match /meetings/{id} {
+      allow read: if signedIn() && (
+        isAdmin() || isPrincipal()
+        || resource.data.teacherId == request.auth.uid
+        || resource.data.parentId == request.auth.uid
+        || ownStudent(resource.data.studentId)
+      );
+      allow create: if isPrincipal() || teaches(request.resource.data.classId) || adminImport();
+      allow update: if isPrincipal() || adminImport() || (
+        isParent()
+        && resource.data.parentId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['response', 'updatedAt'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{id} {
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if (isTeacher() || isPrincipal() || isAdmin()) && request.resource.data.schoolId == me().schoolId;
+      allow update: if resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /auditLogs/{id} {
+      allow read: if isAdmin() || isPrincipal();
+      allow create: if signedIn() && request.resource.data.actorId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+  }
+}

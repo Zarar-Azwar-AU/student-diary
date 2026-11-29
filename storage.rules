@@ -1,0 +1,18 @@
+// Optional. The Spark plan cannot use the new Cloud Storage buckets.
+// Homework photos are stored as compressed data URLs in Firestore instead.
+// Enable this file from firebase.json only after upgrading to Blaze.
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function me() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+    match /homework/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+        && request.resource.size < 1024 * 1024
+        && request.resource.contentType.matches('image/.*')
+        && (me().role == 'teacher' || me().role == 'admin');
+    }
+  }
+}

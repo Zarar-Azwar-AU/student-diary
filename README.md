@@ -1,175 +1,123 @@
 # Student Diary
 
-A small, role-based diary for a fictional school, Oakridge Academy. Teachers record attendance and homework, students and linked parents read what is theirs, the principal schedules meetings and publishes notices, and an admin maintains demo accounts. The interface follows the Academic Continuum design: calm surfaces, a left navigation rail on desktop, and a bottom navigation bar on a phone.
+A pitch-ready diary for the fictional **Oakridge Academy, Lahore**. Parents get one calm timeline per child. Teachers mark attendance in a few taps. Principals see who has read a circular.
 
-Authentication is **demo mode**. You pick a seeded person. The API still loads that person from the database and checks every read and write. Nothing in the browser is trusted as a role.
+This branch replaces the earlier Cloudflare Worker and D1 app. The live stack is **Firebase Auth, Firestore, and Hosting** on project `schooldiary-cd899`. There are no Cloud Functions, so it fits the free Spark plan. Homework photos are compressed in the browser and stored on the homework document. Cloud Storage is documented as an optional upgrade after a Blaze plan, because new `*.firebasestorage.app` buckets require Blaze.
 
 ## What is real and what is simulated
 
 **Real**
 
-- REST API permission checks for principal, admin, teacher, student, and parent
-- Cloudflare D1 persistence through a repository layer (`worker/src/db/repo.ts`, Drizzle in `worker/src/db/d1.ts`)
-- Homework, attendance, progress notes, meetings, announcements, notifications, and the admin audit log
-- Image checks on the client and the server (JPEG, PNG, GIF, WEBP, 1 MB). Bytes are stored in D1 as `attachment_chunks` because a D1 statement is limited to about 100 KB
-- In-app notifications, including parent notices when a mark changes to absent or late
-- A downloadable `.ics` file for a meeting (a calendar file, not a Google or Apple API call)
-- Validation with Zod, ISO-8601 UTC timestamps, and browser-locale formatting
+- Email/password Auth for five demo people. The header switcher signs out and signs in again, so Firestore rules see that user.
+- Role, classes, and child links live on `users/{uid}`. Only an admin can change them. A one-time bootstrap lets `npm run seed` create the first admin with the client SDK.
+- Teachers write attendance and notes only for assigned classes. Students see their own records. Parents see linked children. An admin cannot write attendance or notes unless the write is an import or demo reset (`importBatch: true`).
+- Photos: the original file must be an image under 1 MB. The app compresses it to a JPEG data URL under about 600 KB. Rules reject anything else.
+- The notification inbox updates from Firestore.
 
 **Simulated**
 
-- Sign-in. There is no password, SSO, Google Workspace, or WhatsApp OTP. The header **Demo mode** switches the acting user.
-- Email, SMS, and push. The product never claims they were sent. Every generated notice includes `In-app only. No email or SMS was sent.`
-- Guardian acknowledgment. It is stored text plus three confirmations. It is not a legally binding e-sign service.
-- “Live academic session” is a status label, not a connection to a student information system.
+- Email, SMS, and WhatsApp. Every notice says “In-app only. No email, SMS, or WhatsApp was sent.”
+- The signature modal stores a typed name. It is not a legal e-sign product.
+- One shared fictional school.
 
-Production image storage should be object storage (for example Cloudflare R2). The chunk table is a demo stand-in. See `docs/OPTION_C.md` for a Postgres and Vercel Functions migration. That move is not implemented; it is not a hosting-only change.
+## Demo personas
 
-## Demo roles
+Password for every persona: `OakridgeDemo!26`
 
-| Profile | Role | Can |
+| Person | Role | Email |
 | --- | --- | --- |
-| Mrs. Claire Henderson | Teacher, Grade 5-B | Attendance, homework, notes, and meetings for 5-B only |
-| Ms. Sarah Jenkins | Teacher, Grade 6-B | The same, for 6-B only |
-| Leo Miller | Student, Grade 5-B | His homework, attendance, notes, and his private questions |
-| Maya Miller | Student, Grade 2-A | Hers only. Leo cannot open her notes |
-| Sarah Miller | Parent of Leo and Maya | Those two children. She cannot open Aarav Patel |
-| Dr. Arthur Sterling | Principal | School counts, read-only attendance, meetings, school notices |
-| Alex Vance | Admin | Users, teacher assignments, guardian links, school settings, audit log. Cannot read or edit attendance or progress notes |
-| Jordan Hale | Pending teacher | Shown on the sign-in screen and rejected by the API until an admin activates the account |
+| Parveen Akhtar | Principal | parveen.akhtar@oakridge.test |
+| Imran Qureshi | Admin | imran.qureshi@oakridge.test |
+| Tahira Malik | Teacher, Grade 5-B | tahira.malik@oakridge.test |
+| Saad Khan | Student, Grade 5-B | saad.khan@oakridge.test |
+| Ayesha Siddiqui | Parent of Saad (5-B) and Zara (7-A) | ayesha.siddiqui@oakridge.test |
 
-Mark Miller is linked to Leo as `needs_review`, so he cannot read Leo until an admin marks the link active. Reset demo data puts the seed roster back, including that link.
+The roster has 6 classes and 72 fictional students. Grade 5-B is unmarked today so Tahira can take attendance live.
 
-Screen-by-screen behavior, buttons, validation, and empty states are in [docs/SCREENS.md](docs/SCREENS.md).
+## 3-minute pitch
+
+1. Persona launcher, with the amber demo banner.
+2. Tahira: Mark all present, tap Saad to Late and Ali to Absent, then Save & notify parents.
+3. Post homework with a photo under 1 MB.
+4. Ayesha: switch Saad and Zara, then sign the midterm circular.
+5. Saad: read the private reply and mark the task complete (confetti).
+6. Parveen: count-up KPIs, heatmap, read bar, schedule a meeting.
+7. Imran: import wizard. Try `public/templates/students-with-errors.csv`. Toggle dark mode. Press Ctrl+K.
 
 ## Local setup
 
-Requires Node.js 22.x.
+Node.js 22 and a JDK (the Firestore emulator needs Java).
 
 ```bash
 npm ci
-npm run db:migrate
+cp .env.example .env
+npm run emulators
+```
+
+In another terminal, while the emulators are running:
+
+```bash
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 npm run seed
 npm run dev
 ```
 
-- API: `wrangler dev` on port 8787, local D1
-- App: Vite on port 5173, proxying `/api` to the Worker
-
-The first API request seeds the database when `school_settings.ready` is not set. You can also generate and load SQL yourself:
-
-```bash
-npm run db:seed
-```
-
-`db:seed` writes `drizzle/seed.sql` from `worker/src/seed/plan.ts` and executes it against the local D1 database. Dates in the seed are relative to the moment it runs, so “today” matches the day you seed.
-
-Open http://127.0.0.1:5173 and choose a profile. A link such as `http://127.0.0.1:5173/dashboard?demo=user_claire` signs in as that seeded id. **Reset demo data** is on Profile.
+Open http://127.0.0.1:5173. `.env` should set `VITE_USE_EMULATORS=true`. Emulators are used only when Vite is in dev mode, so a production build never points at them.
 
 ```bash
 npm test
 npm run typecheck
 npm run build
-npm run build:client
 ```
 
-`build` typechecks, builds the static client to `dist/client`, and bundles the Worker with esbuild. `build:client` is the Vite SPA build used by Vercel.
+`npm run build` typechecks and writes `dist/`. The public web config is already in `.env.production` and `src/lib/firebaseConfig.ts`.
 
-Copy `.env.example` to `.env` only if the browser should call a Worker origin directly. Leave `VITE_API_BASE_URL` empty for the Vite proxy and for the Vercel rewrite.
+## Seed from a normal machine
 
-## API shape
+`npm run seed` uses the Firebase **client** SDK. It does not need a service account.
 
-- Header on every authenticated call: `X-Demo-User-Id: user_claire` (or another seeded id)
-- Success: `{ "data": ... }`
-- Failure: `{ "error": { "code", "message", "details?" } }`
-- `GET /api/health` and `GET /api/demo/profiles` do not need a user
+Needs:
 
-There are no secrets in client code. `.env.example` only has the optional public API origin.
+1. Email/Password sign-in enabled in the Firebase console (Authentication → Sign-in method).
+2. Firestore created in the console (Native mode).
+3. Network access to `schooldiary-cd899`. No other env vars.
 
-## Database
+The script creates the five demo accounts if they do not exist, signs in as Imran, writes a one-time `meta/bootstrap` document, then loads the fictional school. Run it again any time to replace the diary. Existing demo passwords must still be `OakridgeDemo!26`.
 
-Tables: `users`, `classes`, `teacher_assignments`, `guardian_links`, `homework`, `homework_status`, `homework_comments`, `attendance`, `progress_notes`, `meetings`, `announcements`, `announcement_acknowledgments`, `notifications`, `audit_events`, `school_settings`, `attachment_chunks`.
+Against the emulator, set both host variables shown above before `npm run seed`.
 
-`teacher_assignments`, `school_settings`, `announcement_acknowledgments`, and `attachment_chunks` support class assignment, school settings, acknowledgments, and 1 MB images. The core diary tables are the rest of the list.
+Imran’s page has **Reset demo data**. It rewrites Firestore under the rules and keeps the Auth accounts.
 
-Migrations live in `drizzle/migrations`. Drizzle models live in `worker/src/db/schema.ts`. Handlers depend on the `Repo` interface, not on D1 directly, so the storage adapter can be replaced later.
+## Deploy
 
-Attendance saves and admin changes append `audit_events`.
-
-## Option A — Cloudflare Worker and D1
-
-The Worker serves `/api/*` and, after `npm run build:client`, the static app from `dist/client` (`[assets]` in `wrangler.toml`).
-
-1. `npx wrangler login`
-2. `npx wrangler d1 create student-diary`
-3. Put the printed id in `wrangler.toml` as `database_id`, replacing `00000000-0000-0000-0000-000000000000`.
-4. `npm run db:migrate:remote`
-5. `npm run db:seed:remote`
-6. `npm run build:client`
-7. `npx wrangler deploy`
-
-The first remote request also seeds an empty database. `db:seed:remote` is the explicit path.
-
-Check:
+From a machine that is logged into Firebase as an owner of `schooldiary-cd899`:
 
 ```bash
-curl -sS "https://student-diary.<your-subdomain>.workers.dev/api/health"
-curl -sS "https://student-diary.<your-subdomain>.workers.dev/api/me" \
-  -H "x-demo-user-id: user_leo"
+npm ci
+npm run build
+npx firebase login
+npx firebase deploy --only firestore:rules,firestore:indexes,hosting --project schooldiary-cd899
+npm run seed
 ```
 
-The Worker name in `wrangler.toml` is `student-diary`. Cloudflare will show the real `*.workers.dev` host after deploy.
+Console steps before the first seed:
 
-## Option B — static app on Vercel, API on Cloudflare
+- Authentication → Sign-in method → enable Email/Password.
+- Firestore Database → create the database.
 
-Deploy the Worker with Option A first. The Vercel project only builds the SPA and proxies `/api`.
+Do not enable Cloud Storage for this deploy. New Storage buckets on `*.firebasestorage.app` require the Blaze plan. `storage.rules` is in the repo only as the upgrade path: after Blaze, add a `storage` block to `firebase.json`, deploy those rules, and switch `createHomework` back to `uploadBytes` if you want files outside the 1 MiB Firestore document limit.
 
-`vercel.json` already sets:
+## Excel import
 
-- `$schema`
-- `installCommand`: `npm ci`
-- `buildCommand`: `npm run build:client`
-- `outputDirectory`: `dist/client`
-- rewrite `/api/:path*` → `https://student-diary-api.<your-subdomain>.workers.dev/api/:path*`
-- SPA fallback to `/index.html`
+Admin → Import. Templates are in `public/templates/` for classes, teachers, students, parents, and attendance. The wizard maps columns, marks invalid cells, and writes valid rows in a batch. Attendance imports set `importBatch`, which is the only way an admin can write attendance. “Create demo logins” uses a second Firebase app so Imran stays signed in. Those logins use `OakridgeDemo!26`.
 
-**Replace** `https://student-diary-api.<your-subdomain>.workers.dev` with the Worker origin from Option A. Do not point it at a third-party host. The browser keeps calling relative `/api`, so this file is the place the origin is configured. `VITE_API_BASE_URL` can override that at build time if you intentionally want the browser to call the Worker directly; leave it empty for the rewrite.
+## Rules tests
 
-Vercel project settings, if you set them in the dashboard as well:
+`tests/rules.test.ts` checks:
 
-| Setting | Value |
-| --- | --- |
-| Framework | Vite |
-| Install command | `npm ci` |
-| Build command | `npm run build:client` |
-| Output directory | `dist/client` |
-| Node.js | 22.x |
-
-`package.json` already sets `"engines": { "node": "22.x" }`.
-
-### Verify the rewrite
-
-Use the Vercel URL, not the Worker URL. Both calls should return JSON from the Worker (`data` or `error`), not the SPA `index.html`.
-
-```bash
-APP="https://<your-vercel-app>.vercel.app"
-
-curl -sS "$APP/api/health"
-
-curl -sS -X POST "$APP/api/me/preferences" \
-  -H "content-type: application/json" \
-  -H "x-demo-user-id: user_leo" \
-  -d '{"timeStyle":"medium"}'
-```
-
-`GET /api/health` should include `"ok": true`. The POST should include `"timeStyle": "medium"`. A response that is HTML means the rewrite did not match.
-
-## Option C
-
-Not implemented. [docs/OPTION_C.md](docs/OPTION_C.md) describes replacing D1 and the Worker with Postgres and Vercel Functions.
-
-## Values you must fill in before a real deploy
-
-1. `database_id` in `wrangler.toml` (from `wrangler d1 create student-diary`). The committed value is the nil UUID so local `wrangler dev` can start.
-2. The Worker origin in `vercel.json` (`https://student-diary-api.<your-subdomain>.workers.dev`). Replace `<your-subdomain>` and, if your deploy uses a different workers.dev host, the whole origin.
-
-No other secrets are required for the demo.
+- a student cannot read another student’s note
+- a parent can read only linked children
+- an admin cannot write attendance or notes without `importBatch`
+- a teacher cannot mark another class or read its notes
+- a homework thread is hidden from an unlinked parent
+- image data URLs must be images under the stored size limit
+- the first signed-in user can bootstrap the admin profile once

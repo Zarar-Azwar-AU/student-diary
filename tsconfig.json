@@ -14,8 +14,9 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["vite/client"]
+    "types": ["vite/client", "node"],
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"] }
   },
-  "include": ["client/src", "shared", "tests", "worker/src"],
-  "exclude": ["worker/src/index.ts", "worker/src/db/d1.ts"]
+  "include": ["src", "scripts", "tests", "vite.config.ts"]
 }

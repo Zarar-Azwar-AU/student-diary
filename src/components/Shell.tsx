@@ -1,0 +1,169 @@
+import { Bell, BookOpen, CalendarDays, ClipboardCheck, LayoutDashboard, Megaphone, Moon, Search, Sun, Users } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { markRead } from '../lib/actions'
+import { useSchool } from '../lib/school'
+import { useSession } from '../lib/session'
+import { PERSONAS, SIMULATED } from '../lib/types'
+import { Avatar } from './ui'
+
+const NAV = {
+  principal: [
+    ['/today', 'Overview', LayoutDashboard],
+    ['/meetings', 'Meetings', CalendarDays],
+    ['/circulars', 'Circulars', Megaphone],
+    ['/notifications', 'Inbox', Bell],
+  ],
+  admin: [
+    ['/today', 'Overview', LayoutDashboard],
+    ['/admin', 'People', Users],
+    ['/import', 'Import', ClipboardCheck],
+    ['/notifications', 'Inbox', Bell],
+  ],
+  teacher: [
+    ['/today', 'Today', LayoutDashboard],
+    ['/attendance', 'Attendance', ClipboardCheck],
+    ['/homework', 'Homework', BookOpen],
+    ['/circulars', 'Circulars', Megaphone],
+    ['/meetings', 'Meetings', CalendarDays],
+  ],
+  student: [
+    ['/today', 'My Day', LayoutDashboard],
+    ['/homework', 'Homework', BookOpen],
+    ['/notes', 'Notes', Megaphone],
+    ['/circulars', 'Circulars', Megaphone],
+  ],
+  parent: [
+    ['/today', 'Timeline', LayoutDashboard],
+    ['/homework', 'Homework', BookOpen],
+    ['/meetings', 'Meetings', CalendarDays],
+    ['/circulars', 'Circulars', Megaphone],
+    ['/notifications', 'Inbox', Bell],
+  ],
+} as const
+
+export function Shell() {
+  const session = useSession()
+  const school = useSchool()
+  const navigate = useNavigate()
+  const [openBell, setOpenBell] = useState(false)
+  const [palette, setPalette] = useState(false)
+  const [query, setQuery] = useState('')
+  const role = session.profile?.role ?? 'student'
+  const items = NAV[role]
+  const unread = school.notifications.filter((item) => !item.readAt && item.priority !== 'fyi')
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPalette((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const links = items.map(([to, label]) => ({ to, label: String(label) }))
+    const people = school.students.map((student) => ({ to: `/notes?student=${student.id}`, label: student.fullName }))
+    return [...links, ...people].filter((item) => !q || item.label.toLowerCase().includes(q)).slice(0, 8)
+  }, [query, items, school.students])
+
+  if (session.loading || !session.profile) {
+    return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>
+  }
+
+  return (
+    <div className="min-h-screen md:grid md:grid-cols-[256px_minmax(0,1fr)]">
+      <aside className="sticky top-0 hidden h-screen flex-col border-r border-[var(--border)] bg-[var(--surface)] p-4 md:flex">
+        <div className="mb-6 flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--primary)] text-white">SD</span>
+          <div>
+            <strong className="block text-[var(--navy)]">Student Diary</strong>
+            <span className="text-xs text-[var(--muted)]">Oakridge Academy</span>
+          </div>
+        </div>
+        <p className="mb-2 px-2 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">{role}</p>
+        <nav className="flex flex-col gap-1" aria-label="Primary">
+          {items.map(([to, label, Icon]) => (
+            <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-semibold no-underline ${isActive ? 'bg-[var(--primary)] text-white' : 'text-[var(--text)] hover:bg-[var(--surface-2)]'}`}>
+              <Icon size={18} /> {label}
+            </NavLink>
+          ))}
+        </nav>
+        <button type="button" className="mt-auto flex min-h-11 items-center gap-2 rounded-[10px] px-3 text-sm font-semibold" onClick={() => void session.signOutUser().then(() => navigate('/'))}>Sign out</button>
+        <button type="button" className="flex min-h-11 items-center gap-2 rounded-[10px] px-3 text-sm font-semibold" onClick={() => session.setTheme(session.theme === 'dark' ? 'light' : 'dark')}>
+          {session.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />} {session.theme === 'dark' ? 'Light mode' : 'Dark mode'}
+        </button>
+      </aside>
+      <div className="min-w-0">
+        <header className="sticky top-0 z-20 flex min-w-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/90 px-3 py-3 backdrop-blur md:gap-3 md:px-4">
+          <button type="button" className="hidden min-h-11 items-center gap-2 rounded-full border border-[var(--border)] px-3 text-sm text-[var(--muted)] md:flex" onClick={() => setPalette(true)}>
+            <Search size={16} /> Search or jump <kbd className="rounded bg-[var(--surface-2)] px-1.5">Ctrl K</kbd>
+          </button>
+          <p className="text-sm font-semibold text-[var(--navy)] md:hidden">Oakridge</p>
+          <div className="flex min-w-0 items-center gap-1.5 md:gap-2">
+            <label className="sr-only" htmlFor="persona">Demo persona</label>
+            <select id="persona" className="min-h-11 w-[30vw] max-w-[8.5rem] shrink rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2 text-sm md:w-auto md:max-w-[180px]" value={session.profile.email} aria-label="Demo mode, switch persona" onChange={(event) => {
+              const persona = PERSONAS.find((item) => item.email === event.target.value)
+              if (!persona) return
+              void session.signOutUser().then(() => session.signInEmail(persona.email, persona.password)).then(() => navigate('/today'))
+            }}>
+              {PERSONAS.map((persona) => <option key={persona.uid} value={persona.email}>{persona.displayName}</option>)}
+            </select>
+            <button type="button" className="relative grid h-11 w-11 place-items-center rounded-xl border border-[var(--border)]" aria-label={`Notifications, ${unread.length} need attention`} onClick={() => setOpenBell((open) => !open)}>
+              <Bell size={18} />
+              {unread.length > 0 ? <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--danger)] px-1 text-[10px] text-white">{unread.length}</span> : null}
+            </button>
+            <button type="button" className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--border)] md:hidden" aria-label="Toggle color theme" onClick={() => session.setTheme(session.theme === 'dark' ? 'light' : 'dark')}>
+              {session.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            <Avatar name={session.profile.displayName} color={session.profile.color} />
+          </div>
+        </header>
+        <div className="bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-950 dark:bg-amber-500/15 dark:text-amber-200">Demo mode – simulated access, shared sample data. {SIMULATED}</div>
+        {openBell ? (
+          <div className="fixed right-4 top-20 z-30 w-[min(380px,calc(100%-2rem))] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl">
+            <div className="mb-2 flex items-center justify-between">
+              <strong>Priority inbox</strong>
+              <button type="button" className="text-sm text-[var(--primary)]" onClick={() => navigate('/notifications')}>View all</button>
+            </div>
+            {school.notifications.slice(0, 6).map((item) => (
+              <button key={item.id} type="button" className="block w-full rounded-xl px-2 py-2 text-left hover:bg-[var(--surface-2)]" onClick={() => { if (!item.readAt) void markRead(item.id); setOpenBell(false); navigate(item.href) }}>
+                <span className={`mr-2 text-xs font-bold uppercase ${item.priority === 'urgent' ? 'text-[var(--danger)]' : item.priority === 'action' ? 'text-[var(--warning)]' : 'text-[var(--muted)]'}`}>{item.priority}</span>
+                <span className="font-semibold">{item.title}</span>
+                <span className="mt-1 block text-xs text-[var(--muted)]">{item.deliveryLabel}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <main id="main" className="px-4 py-5 pb-28 md:px-8">
+          {school.loading ? <p className="text-[var(--muted)]">Loading today’s diary…</p> : null}
+          {school.error ? <p className="rounded-xl bg-[var(--danger-bg)] p-3 text-[var(--danger)]" role="alert">{school.error}</p> : null}
+          {!school.loading && !school.error ? <Outlet /> : null}
+        </main>
+      </div>
+      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)] px-1 py-1 md:hidden" aria-label="Mobile">
+        {items.slice(0, 4).map(([to, label, Icon]) => (
+          <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-14 flex-col items-center justify-center gap-1 text-sm font-semibold no-underline ${isActive ? 'text-[var(--primary)]' : 'text-[var(--muted)]'}`}>
+            <Icon size={18} /> {label}
+          </NavLink>
+        ))}
+      </nav>
+      {palette ? (
+        <div className="fixed inset-0 z-40 grid place-items-start bg-slate-950/40 p-4 pt-24" onMouseDown={() => setPalette(false)}>
+          <div className="mx-auto w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
+            <input autoFocus className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-transparent px-3" placeholder="Jump to a page or student" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Command palette" />
+            <div className="mt-2">
+              {results.map((item) => (
+                <button key={item.to + item.label} type="button" className="block w-full rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-2)]" onClick={() => { setPalette(false); navigate(item.to) }}>{item.label}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
