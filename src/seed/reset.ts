@@ -17,9 +17,9 @@ function useEmulator() {
 }
 
 async function commitChunks(database: Firestore, ops: { ref: DocumentReference; data?: Record<string, unknown>; kind: 'set' | 'delete' }[]) {
-  for (let index = 0; index < ops.length; index += 400) {
+  for (let index = 0; index < ops.length; index += 40) {
     const batch = writeBatch(database)
-    for (const op of ops.slice(index, index + 400)) {
+    for (const op of ops.slice(index, index + 40)) {
       if (op.kind === 'delete') batch.delete(op.ref)
       else batch.set(op.ref, op.data ?? {})
     }
@@ -35,8 +35,8 @@ async function teacherDatabase(label: string, email: string) {
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
     connectFirestoreEmulator(database, '127.0.0.1', 8080)
   }
-  await signInWithEmailAndPassword(auth, email, DEMO_PASSWORD)
-  return database
+  const cred = await signInWithEmailAndPassword(auth, email, DEMO_PASSWORD)
+  return { database, uid: cred.user.uid }
 }
 
 export async function resetDemoData(db: Firestore, keepUid: string, uids?: Partial<PersonaUids>) {
@@ -73,21 +73,27 @@ export async function resetDemoData(db: Firestore, keepUid: string, uids?: Parti
 
   const bundle = buildBundle(new Date(), ids)
   const ops = bundleWrites(bundle).map((op) => op.path.startsWith('auditLogs/') ? { ...op, data: { ...op.data, actorId: keepUid } } : op)
-  const teacherOwned = (op: WriteOp) => op.path.startsWith('attendance/') || op.path.startsWith('marks/') || op.path.startsWith('notes/')
-  const adminOps = ops.filter((op) => !teacherOwned(op))
+  const adminOps = ops.filter((op) => !op.asUid)
   await commitChunks(db, adminOps.map((op) => ({ ref: doc(db, op.path), data: op.data, kind: 'set' as const })))
 
   const emailByUid = new Map(Object.entries(bundle.users).map(([id, user]) => [id, user.email]))
-  const grouped = new Map<string, WriteOp[]>()
-  for (const op of ops.filter(teacherOwned)) {
-    const owner = String(op.data.recordedBy || op.data.teacherId || '')
-    grouped.set(owner, [...(grouped.get(owner) ?? []), op])
-  }
-  for (const [owner, rows] of grouped) {
-    const email = emailByUid.get(owner)
-    if (!email) continue
-    const database = await teacherDatabase(owner.slice(0, 8), email)
-    await commitChunks(database, rows.map((op) => ({ ref: doc(database, op.path), data: op.data, kind: 'set' as const })))
+  const roleByUid = new Map(Object.entries(bundle.users).map(([id, user]) => [id, user.role]))
+  const phases = [
+    ops.filter((op) => op.asUid && roleByUid.get(op.asUid) !== 'student' && !op.path.includes('/messages/')),
+    ops.filter((op) => op.asUid && (roleByUid.get(op.asUid) === 'student' || op.path.includes('/messages/'))),
+  ]
+  for (const phase of phases) {
+    const grouped = new Map<string, WriteOp[]>()
+    for (const op of phase) {
+      const owner = op.asUid ?? ''
+      grouped.set(owner, [...(grouped.get(owner) ?? []), op])
+    }
+    for (const [owner, rows] of grouped) {
+      const email = emailByUid.get(owner)
+      if (!email) throw new Error(`No login for ${owner}, so their diary rows cannot be written.`)
+      const session = await teacherDatabase(owner.slice(0, 12), email)
+      await commitChunks(session.database, rows.map((op) => ({ ref: doc(session.database, op.path), data: op.data, kind: 'set' as const })))
+    }
   }
   return ops.length
 }

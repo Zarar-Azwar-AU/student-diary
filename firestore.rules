@@ -38,9 +38,6 @@ service cloud.firestore {
     function inMyClass(classId) {
       return isStudent() && classId in me().classIds;
     }
-    function adminImport() {
-      return isAdmin() && request.resource.data.keys().hasAny(['importBatch']) && request.resource.data.importBatch == true;
-    }
     function bootstrapOpen() {
       return signedIn()
         && exists(/databases/$(database)/documents/meta/bootstrap)
@@ -66,22 +63,91 @@ service cloud.firestore {
     function person(uid) {
       return get(userPath(uid)).data;
     }
-    function knownAction() {
-      return request.resource.data.action in [
-        'attendance.save',
-        'demo.seed',
-        'bulk_import',
-        'homework.post',
-        'note.save',
-        'kudos.save',
-        'circular.publish',
-        'meeting.schedule',
-        'meeting.respond'
-      ];
+    function studentDoc(studentId) {
+      return get(/databases/$(database)/documents/students/$(studentId)).data;
+    }
+    function auditOk() {
+      let data = request.resource.data;
+      let detail = data.detail;
+      return data.actorId == request.auth.uid
+        && data.schoolId == me().schoolId
+        && detail is string
+        && detail.size() > 0
+        && detail.size() < 300
+        && (
+          (
+            data.action == 'attendance.save'
+            && teaches(data.classId)
+            && detail.matches('^' + data.date + ' ' + data.classId + '\\. [0-9]+ guardian notices\\. In-app only\\. No email, SMS, or WhatsApp was sent\\.$')
+          )
+          || (
+            (data.action == 'note.save' || data.action == 'kudos.save')
+            && teaches(data.classId)
+            && detail == studentDoc(data.studentId).fullName
+            && studentDoc(data.studentId).classId == data.classId
+          )
+          || (
+            data.action == 'circular.publish'
+            && detail.size() >= 3
+            && ((isPrincipal() && data.classId == null) || teaches(data.classId))
+          )
+          || (
+            data.action == 'meeting.schedule'
+            && detail.size() >= 3
+            && ((isPrincipal() && data.classId is string) || teaches(data.classId))
+            && studentDoc(data.studentId).classId == data.classId
+          )
+          || (data.action == 'bulk_import' && isAdmin() && detail.matches('^(classes|teachers|students|parents): [0-9]+ rows\\. In-app only\\. No email, SMS, or WhatsApp was sent\\.$'))
+          || (data.action == 'demo.seed' && isAdmin() && detail == 'Fictional Oakridge roster loaded. No external messages were sent.')
+          || (
+            data.action == 'guardian.link'
+            && isAdmin()
+            && studentDoc(data.studentId).fullName is string
+            && exists(/databases/$(database)/documents/users/$(data.parentUid))
+            && detail == 'Linked ' + get(userPath(data.parentUid)).data.displayName + ' to ' + studentDoc(data.studentId).fullName
+          )
+          || (
+            data.action == 'teacher.assign'
+            && isAdmin()
+            && exists(/databases/$(database)/documents/classes/$(data.classId))
+            && get(userPath(data.teacherUid)).data.role == 'teacher'
+            && detail == 'Assigned ' + get(userPath(data.teacherUid)).data.displayName + ' to ' + get(/databases/$(database)/documents/classes/$(data.classId)).data.name
+          )
+          || (data.action == 'school.settings' && isAdmin() && detail == 'Updated the school year.')
+        );
+    }
+    function questionNotice() {
+      let data = request.resource.data;
+      return isStudent()
+        && data.kind == 'question'
+        && data.priority == 'action'
+        && data.classId in me().classIds
+        && person(data.uid).role == 'teacher'
+        && data.classId in person(data.uid).classIds
+        && data.title.matches('^Question from .{2,80}$')
+        && data.body is string
+        && data.body.size() < 400
+        && data.body.matches('.*In-app only\\. No email, SMS, or WhatsApp was sent\\.$')
+        && data.href.matches('^/homework/[A-Za-z0-9_-]+\\?student=[A-Za-z0-9_-]+$')
+        && data.readAt == null
+        && data.deliveryLabel == 'In-app only. No email, SMS, or WhatsApp was sent.'
+        && data.schoolId == me().schoolId
+        && data.keys().hasOnly(['schoolId', 'uid', 'classId', 'kind', 'priority', 'title', 'body', 'href', 'readAt', 'deliveryLabel', 'createdAt']);
+    }
+    function meetingReply() {
+      let data = request.resource.data;
+      return isParent()
+        && person(data.uid).role == 'principal'
+        && data.title in ['Meeting accepted', 'Meeting declined']
+        && data.priority == 'action'
+        && data.href == '/meetings'
+        && data.readAt == null
+        && data.schoolId == me().schoolId;
     }
 
     match /meta/{id} {
-      allow read: if signedIn();
+      allow get: if id == 'bootstrap' && signedIn() && (hasProfile() || resource.data.ownerUid == request.auth.uid);
+      allow list: if hasProfile();
       allow create: if id == 'bootstrap'
         && signedIn()
         && request.resource.data.ownerUid == request.auth.uid
@@ -148,18 +214,22 @@ service cloud.firestore {
       allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
       );
-      allow create, update: if imageOk() && (teaches(request.resource.data.classId) || adminImport());
+      allow create, update: if imageOk() && teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid;
       allow delete: if isAdmin() || teaches(resource.data.classId);
 
       match /submissions/{studentId} {
         function hw() {
           return get(/databases/$(database)/documents/homework/$(id)).data;
         }
+        function hwAfter() {
+          return getAfter(/databases/$(database)/documents/homework/$(id)).data;
+        }
         allow read: if hasProfile() && (
           isAdmin() || isPrincipal() || teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId)
         );
-        allow create: if teaches(hw().classId) || adminImport();
-        allow update: if teaches(hw().classId) || adminImport() || (
+        allow create: if teaches(hwAfter().classId)
+          && request.resource.data.state in ['pending', 'complete', 'flagged'];
+        allow update: if teaches(hw().classId) || (
           ownStudent(studentId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state', 'completedAt'])
           && request.resource.data.state == 'complete'
@@ -171,14 +241,19 @@ service cloud.firestore {
         function hw() {
           return get(/databases/$(database)/documents/homework/$(id)).data;
         }
+        function hwAfter() {
+          return getAfter(/databases/$(database)/documents/homework/$(id)).data;
+        }
         allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin();
         allow delete: if isAdmin();
 
         match /messages/{msgId} {
           allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin() || isPrincipal();
-          allow create: if (
-            (ownStudent(studentId) || teaches(hw().classId)) && request.resource.data.authorId == request.auth.uid
-          ) || adminImport();
+          allow create: if request.resource.data.authorId == request.auth.uid
+            && request.resource.data.body is string
+            && request.resource.data.body.size() > 0
+            && request.resource.data.body.size() < 2000
+            && (ownStudent(studentId) || teaches(hwAfter().classId));
           allow delete: if isAdmin();
         }
       }
@@ -188,7 +263,7 @@ service cloud.firestore {
       allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
       );
-      allow create, update: if teaches(request.resource.data.classId);
+      allow create, update: if teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid;
       allow delete: if isAdmin();
     }
 
@@ -196,13 +271,15 @@ service cloud.firestore {
       allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
       );
-      allow create: if teaches(request.resource.data.classId) || adminImport();
+      allow create: if teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid;
       allow delete: if isAdmin();
     }
 
     match /announcements/{id} {
       allow read: if hasProfile() && seesAnnouncement(resource.data);
-      allow create, update: if isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId)) || adminImport();
+      allow create, update: if request.resource.data.authorId == request.auth.uid && (
+        isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId))
+      );
       allow delete: if isAdmin() || isPrincipal();
 
       match /reads/{uid} {
@@ -224,8 +301,10 @@ service cloud.firestore {
         || resource.data.parentId == request.auth.uid
         || ownStudent(resource.data.studentId)
       );
-      allow create: if isPrincipal() || teaches(request.resource.data.classId) || adminImport();
-      allow update: if isPrincipal() || adminImport() || (
+      allow create: if request.resource.data.scheduledBy == request.auth.uid && (
+        isPrincipal() || teaches(request.resource.data.classId)
+      );
+      allow update: if isPrincipal() || (
         isParent()
         && resource.data.parentId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['response', 'updatedAt'])
@@ -234,11 +313,14 @@ service cloud.firestore {
     }
 
     match /notifications/{id} {
-      allow read: if hasProfile() && (resource.data.uid == request.auth.uid || isAdmin() || isPrincipal());
-      allow create: if adminImport() || (
-        hasProfile()
+      allow read: if hasProfile() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if hasProfile()
         && request.resource.data.schoolId == me().schoolId
         && request.resource.data.uid is string
+        && request.resource.data.title is string
+        && request.resource.data.title.size() < 140
+        && request.resource.data.body is string
+        && request.resource.data.body.size() < 500
         && (
           isPrincipal()
           || (
@@ -248,15 +330,9 @@ service cloud.firestore {
               || request.resource.data.classId in person(request.resource.data.uid).childClassIds
             )
           )
-          || (
-            isStudent()
-            && request.resource.data.classId in me().classIds
-            && person(request.resource.data.uid).role == 'teacher'
-            && request.resource.data.classId in person(request.resource.data.uid).classIds
-          )
-          || (isParent() && person(request.resource.data.uid).role == 'principal')
-        )
-      );
+          || questionNotice()
+          || meetingReply()
+        );
       allow update: if resource.data.uid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
       allow delete: if isAdmin();
@@ -264,9 +340,7 @@ service cloud.firestore {
 
     match /auditLogs/{id} {
       allow read: if isAdmin() || isPrincipal();
-      allow create: if (isAdmin() || isPrincipal() || isTeacher())
-        && request.resource.data.actorId == request.auth.uid
-        && knownAction();
+      allow create: if (isAdmin() || isPrincipal() || isTeacher()) && auditOk();
       allow delete: if isAdmin();
     }
   }

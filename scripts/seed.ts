@@ -75,13 +75,20 @@ const adminUid = auth.currentUser?.uid
 if (!adminUid || adminUid !== uids.imran) throw new Error('Admin sign-in did not match the seeded account.')
 
 const bootstrapRef = doc(db, 'meta', 'bootstrap')
-const bootstrap = await getDoc(bootstrapRef)
+let bootstrap: Awaited<ReturnType<typeof getDoc>> | null = null
+try {
+  bootstrap = await getDoc(bootstrapRef)
+} catch (error) {
+  const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
+  if (code !== 'permission-denied') throw error
+}
 const profileRef = doc(db, 'users', adminUid)
 const profile = await getDoc(profileRef)
-if (bootstrap.exists() && bootstrap.data().done === true && !profile.exists()) {
+const bootstrapData = bootstrap?.exists() ? bootstrap.data() as { done?: boolean } : undefined
+if (bootstrapData?.done === true && !profile.exists()) {
   throw new Error('Firestore bootstrap is already closed, and this admin has no profile. Start from an empty database, or sign in as the admin who owns the diary and use Reset demo data.')
 }
-if (!bootstrap.exists()) {
+if (!bootstrap?.exists()) {
   await setDoc(bootstrapRef, { ownerUid: adminUid, done: false })
 }
 if (!profile.exists()) {

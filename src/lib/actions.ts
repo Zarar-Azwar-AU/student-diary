@@ -56,6 +56,8 @@ export async function saveAttendance(input: {
     schoolId: SCHOOL_ID,
     actorId: input.actorId,
     action: 'attendance.save',
+    classId: input.classId,
+    date: input.date,
     detail: `${input.date} ${input.classId}. ${notified} guardian notices. ${SIMULATED}`,
     createdAt: new Date().toISOString(),
   })
@@ -108,11 +110,11 @@ export async function flagSubmission(homeworkId: string, studentId: string, reas
   })
 }
 
-export async function sendMessage(input: { homeworkId: string; studentId: string; authorId: string; body: string; classId: string; notifyUid: string; title: string; href: string }) {
+export async function sendMessage(input: { homeworkId: string; studentId: string; authorId: string; body: string; classId: string; notifyUid: string; title: string; href: string; kind?: 'question' }) {
   await addDoc(collection(db, 'homework', input.homeworkId, 'threads', input.studentId, 'messages'), {
     authorId: input.authorId, body: input.body, createdAt: new Date().toISOString(),
   })
-  await addDoc(collection(db, 'notifications'), {
+  const notice: Record<string, unknown> = {
     schoolId: SCHOOL_ID,
     uid: input.notifyUid,
     classId: input.classId,
@@ -123,7 +125,9 @@ export async function sendMessage(input: { homeworkId: string; studentId: string
     readAt: null,
     deliveryLabel: SIMULATED,
     createdAt: new Date().toISOString(),
-  })
+  }
+  if (input.kind) notice.kind = input.kind
+  await addDoc(collection(db, 'notifications'), notice)
 }
 
 export async function acknowledge(input: { announcementId: string; uid: string; studentId: string | null; signature: string }) {
@@ -186,8 +190,10 @@ export async function notifyMany(rows: { uid: string; classId?: string | null; p
   if (rows.length) await batch.commit()
 }
 
-export async function audit(actorId: string, action: string, detail: string) {
-  await addDoc(collection(db, 'auditLogs'), { schoolId: SCHOOL_ID, actorId, action, detail, createdAt: new Date().toISOString() })
+export async function audit(actorId: string, action: string, detail: string, target: Record<string, string | null> = {}) {
+  const data: Record<string, unknown> = { schoolId: SCHOOL_ID, actorId, action, detail, createdAt: new Date().toISOString() }
+  for (const [key, value] of Object.entries(target)) data[key] = value
+  await addDoc(collection(db, 'auditLogs'), data)
 }
 
 export function cycleStatus(current: AttendanceStatus | null): AttendanceStatus {

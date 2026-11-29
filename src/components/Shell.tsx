@@ -74,16 +74,19 @@ export function Shell() {
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const links = items.map(([to, label]) => ({ to, label: String(label) }))
-    const people = school.students.map((student) => ({ to: `/notes?student=${student.id}`, label: student.fullName }))
+    const links = items.map(([to, label]) => ({ id: to, to, label: String(label) }))
+    const people = school.students.map((student) => ({
+      id: student.userId ?? student.id,
+      to: `/notes?student=${student.id}`,
+      label: `${student.fullName} · ${school.classes.find((room) => room.id === student.classId)?.code ?? student.classId}`,
+    }))
     const seen = new Set<string>()
     return [...links, ...people].filter((item) => {
-      const key = `${item.to}:${item.label}`
-      if (seen.has(key)) return false
-      seen.add(key)
+      if (seen.has(item.id)) return false
+      seen.add(item.id)
       return !q || item.label.toLowerCase().includes(q)
     }).slice(0, 8)
-  }, [query, items, school.students])
+  }, [query, items, school.students, school.classes])
 
   if (session.loading || !session.profile) {
     return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>

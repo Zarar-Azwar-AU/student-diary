@@ -166,6 +166,7 @@ export interface NoticeDoc {
   schoolId: string
   uid: string
   classId?: string | null
+  kind?: 'question'
   priority: Priority
   title: string
   body: string
@@ -173,7 +174,7 @@ export interface NoticeDoc {
   readAt: string | null
   deliveryLabel: string
   createdAt: string
-  importBatch?: boolean
+  fromUid?: string
 }
 
 export interface AuditDoc {

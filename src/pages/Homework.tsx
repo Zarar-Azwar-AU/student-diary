@@ -164,7 +164,11 @@ export function HomeworkDetail() {
             const notifyUid = profile?.role === 'student' ? item.teacherId : (student?.userId || student?.parentUids[0] || '')
             const title = profile?.role === 'student' ? `Question from ${profile.displayName}` : `${profile?.displayName ?? 'Teacher'} replied`
             if (!notifyUid) return
-            void sendMessage({ homeworkId: id, studentId, authorId: uid, body: body.trim(), classId: item.classId, notifyUid, title, href: `/homework/${id}?student=${studentId}` }).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') })
+            void sendMessage({
+              homeworkId: id, studentId, authorId: uid, body: body.trim(), classId: item.classId, notifyUid, title,
+              href: `/homework/${id}?student=${studentId}`,
+              kind: profile?.role === 'student' ? 'question' : undefined,
+            }).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') })
           }}>
             <textarea className={inputClass} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
             <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white">Send</button>
