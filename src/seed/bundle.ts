@@ -1,6 +1,7 @@
 import type {
   AnnouncementDoc,
   AttendanceDoc,
+  MarkDoc,
   AttendanceStatus,
   AuditDoc,
   ClassDoc,
@@ -28,6 +29,7 @@ export interface Bundle {
   classes: Record<string, ClassDoc>
   students: Record<string, StudentDoc>
   attendance: Record<string, AttendanceDoc>
+  marks: Record<string, MarkDoc>
   homework: Record<string, HomeworkDoc>
   submissions: SubmissionDoc[]
   messages: MessageDoc[]
@@ -70,13 +72,16 @@ function weekday(ymd: string) {
   const [year, month, day] = ymd.split('-').map(Number)
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay()
 }
-function schoolDays(today: string, count: number) {
+export function diaryDay(now = new Date()) {
+  const today = karachiToday(now)
+  return weekday(today) === 0 ? addDays(today, -1) : today
+}
+function schoolDays(anchor: string, count: number) {
   const days: string[] = []
   let cursor = -1
   while (days.length < count && cursor > -80) {
-    const day = addDays(today, cursor)
-    const dow = weekday(day)
-    if (dow !== 0 && dow !== 6) days.push(day)
+    const day = addDays(anchor, cursor)
+    if (weekday(day) !== 0) days.push(day)
     cursor -= 1
   }
   return days.reverse()
@@ -92,6 +97,11 @@ export interface PersonaUids {
   tahira: string
   saad: string
   ayesha: string
+  sana: string
+  bilal: string
+  hira: string
+  omar: string
+  nadia: string
 }
 
 export const DEFAULT_UIDS: PersonaUids = {
@@ -100,15 +110,29 @@ export const DEFAULT_UIDS: PersonaUids = {
   tahira: 'uid_tahira',
   saad: 'uid_saad',
   ayesha: 'uid_ayesha',
+  sana: 'uid_sana',
+  bilal: 'uid_bilal',
+  hira: 'uid_hira',
+  omar: 'uid_omar',
+  nadia: 'uid_nadia',
 }
 
+export const STAFF_ACCOUNTS: { key: keyof Pick<PersonaUids, 'sana' | 'bilal' | 'hira' | 'omar' | 'nadia'>; email: string; displayName: string }[] = [
+  { key: 'sana', email: 'sana.iqbal@oakridge.test', displayName: 'Sana Iqbal' },
+  { key: 'bilal', email: 'bilal.hussain@oakridge.test', displayName: 'Bilal Hussain' },
+  { key: 'hira', email: 'hira.noor@oakridge.test', displayName: 'Hira Noor' },
+  { key: 'omar', email: 'omar.farooq@oakridge.test', displayName: 'Omar Farooq' },
+  { key: 'nadia', email: 'nadia.rehman@oakridge.test', displayName: 'Nadia Rehman' },
+]
+
 export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): Bundle {
-  const today = karachiToday(now)
+  const today = diaryDay(now)
   const history = schoolDays(today, 18)
   const users: Record<string, UserProfile> = {}
   const classes: Record<string, ClassDoc> = {}
   const students: Record<string, StudentDoc> = {}
   const attendance: Record<string, AttendanceDoc> = {}
+  const markDocs: Record<string, MarkDoc> = {}
   const homework: Record<string, HomeworkDoc> = {}
   const submissions: SubmissionDoc[] = []
   const messages: MessageDoc[] = []
@@ -121,12 +145,12 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
   const audit: Record<string, AuditDoc> = {}
 
   const staff = [
-    ['uid_sana', 'Sana Iqbal', 'teacher', 'sana.iqbal@oakridge.test', ['class_5a']],
+    [ids.sana, 'Sana Iqbal', 'teacher', 'sana.iqbal@oakridge.test', ['class_5a']],
     [ids.tahira, 'Tahira Malik', 'teacher', 'tahira.malik@oakridge.test', ['class_5b']],
-    ['uid_bilal', 'Bilal Hussain', 'teacher', 'bilal.hussain@oakridge.test', ['class_6a']],
-    ['uid_hira', 'Hira Noor', 'teacher', 'hira.noor@oakridge.test', ['class_6b']],
-    ['uid_omar', 'Omar Farooq', 'teacher', 'omar.farooq@oakridge.test', ['class_7a']],
-    ['uid_nadia', 'Nadia Rehman', 'teacher', 'nadia.rehman@oakridge.test', ['class_7b']],
+    [ids.bilal, 'Bilal Hussain', 'teacher', 'bilal.hussain@oakridge.test', ['class_6a']],
+    [ids.hira, 'Hira Noor', 'teacher', 'hira.noor@oakridge.test', ['class_6b']],
+    [ids.omar, 'Omar Farooq', 'teacher', 'omar.farooq@oakridge.test', ['class_7a']],
+    [ids.nadia, 'Nadia Rehman', 'teacher', 'nadia.rehman@oakridge.test', ['class_7b']],
     ['uid_danish', 'Danish Raza', 'teacher', 'danish.raza@oakridge.test', ['class_5b', 'class_7a']],
     ['uid_lubna', 'Lubna Shah', 'teacher', 'lubna.shah@oakridge.test', ['class_6a', 'class_6b']],
   ] as const
@@ -139,12 +163,12 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
   }
 
   const classMeta = [
-    ['class_5a', '5-A', '5', 'A', '101', 'uid_sana'],
+    ['class_5a', '5-A', '5', 'A', '101', ids.sana],
     ['class_5b', '5-B', '5', 'B', '104', ids.tahira],
-    ['class_6a', '6-A', '6', 'A', '112', 'uid_bilal'],
-    ['class_6b', '6-B', '6', 'B', '118', 'uid_hira'],
-    ['class_7a', '7-A', '7', 'A', '201', 'uid_omar'],
-    ['class_7b', '7-B', '7', 'B', '206', 'uid_nadia'],
+    ['class_6a', '6-A', '6', 'A', '112', ids.bilal],
+    ['class_6b', '6-B', '6', 'B', '118', ids.hira],
+    ['class_7a', '7-A', '7', 'A', '201', ids.omar],
+    ['class_7b', '7-B', '7', 'B', '206', ids.nadia],
   ] as const
   for (const [id, code, grade, section, room, lead] of classMeta) {
     classes[id] = { schoolId: SCHOOL_ID, code, name: `Grade ${code}`, grade, section, room, leadTeacherId: lead, teacherIds: [lead] }
@@ -221,11 +245,17 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
         recordedBy: classes[classId].leadTeacherId,
         importBatch: true,
       }
+      for (const [studentId, mark] of Object.entries(marks)) {
+        markDocs[`${day}_${studentId}`] = { schoolId: SCHOOL_ID, classId, studentId, date: day, status: mark.status, note: mark.note, recordedBy: classes[classId].leadTeacherId }
+      }
     }
     if (classId !== 'class_5b') {
-      const marks: AttendanceDoc['marks'] = {}
-      for (const studentId of byClass[classId]) marks[studentId] = { status: 'present', note: '' }
-      attendance[`${today}_${classId}`] = { schoolId: SCHOOL_ID, classId, date: today, marks, recordedBy: classes[classId].leadTeacherId, importBatch: true }
+      const todayMarks: AttendanceDoc['marks'] = {}
+      for (const studentId of byClass[classId]) todayMarks[studentId] = { status: 'present', note: '' }
+      attendance[`${today}_${classId}`] = { schoolId: SCHOOL_ID, classId, date: today, marks: todayMarks, recordedBy: classes[classId].leadTeacherId, importBatch: true }
+      for (const [studentId, mark] of Object.entries(todayMarks)) {
+        markDocs[`${today}_${studentId}`] = { schoolId: SCHOOL_ID, classId, studentId, date: today, status: mark.status, note: mark.note, recordedBy: classes[classId].leadTeacherId }
+      }
     }
   }
 
@@ -235,8 +265,8 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
     for (let n = 0; n < 3; n += 1) {
       const id = classId === 'class_5b' && n === 0 ? 'hw_fractions' : `hw_${classId}_${n}`
       const subject = classId === 'class_5b' && n === 0 ? 'Mathematics' : subjects[(classIndex + n) % subjects.length]
-      const dueOffset = n === 0 ? 0 : n === 1 ? 2 : -3
-      const dueDay = addDays(today, dueOffset)
+      const dueOffset = n === 0 ? 2 : n === 1 ? 4 : -2
+      const dueDay = addDays(karachiToday(now), dueOffset)
       homework[id] = {
         schoolId: SCHOOL_ID,
         classId,
@@ -246,7 +276,7 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
         instructions: id === 'hw_fractions'
           ? 'Complete exercises 1–12. Show every simplification step in your notebook and upload a photo if you can.'
           : `Finish the ${subject.toLowerCase()} task in your diary and bring it to the next lesson.`,
-        dueAt: stamp(dueDay, 15, 30),
+        dueAt: stamp(dueDay, 18, 0),
         imageDataUrl: null,
         createdAt: stamp(addDays(today, -4), 9, 0),
         importBatch: true,
@@ -271,11 +301,11 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
   )
 
   notes.note_saad = { schoolId: SCHOOL_ID, studentId: 'stu_saad', classId: 'class_5b', teacherId: ids.tahira, subject: 'Mathematics', body: 'Saad explains fraction steps clearly to his partner. Keep the evening practice short and steady.', createdAt: stamp(addDays(today, -2), 14, 0), importBatch: true }
-  notes.note_zara = { schoolId: SCHOOL_ID, studentId: 'stu_zara', classId: 'class_7a', teacherId: 'uid_omar', subject: 'English', body: 'Zara’s last paragraph had a strong opening. She is ready for a longer response next week.', createdAt: stamp(addDays(today, -3), 11, 30), importBatch: true }
+  notes.note_zara = { schoolId: SCHOOL_ID, studentId: 'stu_zara', classId: 'class_7a', teacherId: ids.omar, subject: 'English', body: 'Zara’s last paragraph had a strong opening. She is ready for a longer response next week.', createdAt: stamp(addDays(today, -3), 11, 30), importBatch: true }
   notes.note_ali = { schoolId: SCHOOL_ID, studentId: 'stu_ali', classId: 'class_5b', teacherId: ids.tahira, subject: 'Science', body: 'Ali helped set up the magnets station and waited his turn. A kind, quiet contribution.', createdAt: stamp(addDays(today, -4), 12, 0), importBatch: true }
 
   kudos.kudo_saad = { schoolId: SCHOOL_ID, studentId: 'stu_saad', classId: 'class_5b', teacherId: ids.tahira, category: 'Leadership', note: 'Helped three classmates start the fraction diagram.', createdAt: stamp(addDays(today, -1), 10, 20), importBatch: true }
-  kudos.kudo_zara = { schoolId: SCHOOL_ID, studentId: 'stu_zara', classId: 'class_7a', teacherId: 'uid_omar', category: 'Creative', note: 'A vivid opening line in the journal.', createdAt: stamp(addDays(today, -2), 9, 40), importBatch: true }
+  kudos.kudo_zara = { schoolId: SCHOOL_ID, studentId: 'stu_zara', classId: 'class_7a', teacherId: ids.omar, category: 'Creative', note: 'A vivid opening line in the journal.', createdAt: stamp(addDays(today, -2), 9, 40), importBatch: true }
   let kudosN = 0
   for (const studentId of Object.keys(students)) {
     if (kudosN > 18 || studentId === 'stu_saad' || studentId === 'stu_zara') continue
@@ -313,11 +343,11 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
     startsAt: stamp(addDays(today, 3), 15, 15), endsAt: stamp(addDays(today, 3), 15, 30), location: 'Room 104', agenda: 'Look at Saad’s fraction work and one goal for home.', response: 'pending', updatedAt: stamp(addDays(today, -1), 9, 0), importBatch: true,
   }
   meetings.meet_zara = {
-    schoolId: SCHOOL_ID, classId: 'class_7a', title: 'English check-in for Zara', studentId: 'stu_zara', parentId: ids.ayesha, teacherId: 'uid_omar', scheduledBy: ids.parveen,
+    schoolId: SCHOOL_ID, classId: 'class_7a', title: 'English check-in for Zara', studentId: 'stu_zara', parentId: ids.ayesha, teacherId: ids.omar, scheduledBy: ids.parveen,
     startsAt: stamp(addDays(today, 5), 14, 0), endsAt: stamp(addDays(today, 5), 14, 15), location: 'Room 201', agenda: 'Share Zara’s journal progress.', response: 'accepted', updatedAt: stamp(addDays(today, -2), 16, 0), importBatch: true,
   }
 
-  const notify = (id: string, doc: NoticeDoc) => { notifications[id] = doc }
+  const notify = (id: string, doc: NoticeDoc) => { notifications[id] = { ...doc, importBatch: true } }
   notify('n_ayesha_sign', { schoolId: SCHOOL_ID, uid: ids.ayesha, priority: 'action', title: 'Signature needed', body: 'Midterm timetable is waiting for your acknowledgement. No email was sent.', href: '/circulars', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 8, 35) })
   notify('n_ayesha_meet', { schoolId: SCHOOL_ID, uid: ids.ayesha, priority: 'action', title: 'Meeting invitation for Saad', body: 'Parveen Akhtar scheduled a check-in. Accept or decline in Meetings. No email was sent.', href: '/meetings', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 9, 5) })
   notify('n_saad_reply', { schoolId: SCHOOL_ID, uid: ids.saad, priority: 'fyi', title: 'Ms. Tahira replied', body: 'Simplify after the improper fraction. No email was sent.', href: '/homework/hw_fractions', readAt: null, deliveryLabel: SIMULATED, createdAt: stamp(addDays(today, -1), 17, 6) })
@@ -329,7 +359,7 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
 
   return {
     school: { name: 'Oakridge Academy', academicYear: '2026–27', term: 'Term 2', city: 'Lahore' },
-    users, classes, students, attendance, homework, submissions, messages, notes, kudos, announcements, reads, meetings, notifications, audit, today,
+    users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings, notifications, audit, today,
   }
 }
 

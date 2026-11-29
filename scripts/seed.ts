@@ -3,7 +3,7 @@ import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signInWit
 import { connectFirestoreEmulator, doc, getDoc, getFirestore, setDoc, updateDoc } from 'firebase/firestore'
 import { firebaseConfig } from '../src/lib/firebaseConfig'
 import { DEMO_PASSWORD, PERSONAS, type UserProfile } from '../src/lib/types'
-import type { PersonaUids } from '../src/seed/bundle'
+import { STAFF_ACCOUNTS, type PersonaUids } from '../src/seed/bundle'
 import { resetDemoData } from '../src/seed/reset'
 
 const useEmulator = Boolean(process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST)
@@ -60,10 +60,14 @@ async function ensureLogin(email: string, password: string, label: string): Prom
 const keys = ['parveen', 'imran', 'tahira', 'saad', 'ayesha'] as const
 const uids = {} as PersonaUids
 for (const key of keys) {
-  const persona = PERSONAS.find((item) => item.displayName.split(' ')[0].toLowerCase() === (key === 'parveen' ? 'parveen' : key === 'imran' ? 'imran' : key === 'tahira' ? 'tahira' : key === 'saad' ? 'saad' : 'ayesha'))
+  const persona = PERSONAS.find((item) => item.displayName.split(' ')[0].toLowerCase() === key)
   if (!persona) throw new Error(`Missing persona ${key}`)
   uids[key] = await ensureLogin(persona.email, persona.password, key)
   console.log(`${persona.displayName}: ${uids[key]}`)
+}
+for (const staff of STAFF_ACCOUNTS) {
+  uids[staff.key] = await ensureLogin(staff.email, DEMO_PASSWORD, staff.key)
+  console.log(`${staff.displayName}: ${uids[staff.key]}`)
 }
 
 await signInWithEmailAndPassword(auth, PERSONAS[1].email, DEMO_PASSWORD)

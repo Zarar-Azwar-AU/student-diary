@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CalendarDays, ClipboardCheck, LayoutDashboard, Megaphone, Moon, Search, Sun, Users } from 'lucide-react'
+import { Bell, BookOpen, CalendarDays, ClipboardCheck, LayoutDashboard, Megaphone, Menu, Moon, Search, Sun, Users } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { markRead } from '../lib/actions'
@@ -10,6 +10,9 @@ import { Avatar } from './ui'
 const NAV = {
   principal: [
     ['/today', 'Overview', LayoutDashboard],
+    ['/attendance', 'Attendance', ClipboardCheck],
+    ['/homework', 'Homework', BookOpen],
+    ['/notes', 'Notes', Megaphone],
     ['/meetings', 'Meetings', CalendarDays],
     ['/circulars', 'Circulars', Megaphone],
     ['/notifications', 'Inbox', Bell],
@@ -24,14 +27,17 @@ const NAV = {
     ['/today', 'Today', LayoutDashboard],
     ['/attendance', 'Attendance', ClipboardCheck],
     ['/homework', 'Homework', BookOpen],
+    ['/notes', 'Notes', Megaphone],
     ['/circulars', 'Circulars', Megaphone],
     ['/meetings', 'Meetings', CalendarDays],
+    ['/notifications', 'Inbox', Bell],
   ],
   student: [
     ['/today', 'My Day', LayoutDashboard],
     ['/homework', 'Homework', BookOpen],
     ['/notes', 'Notes', Megaphone],
     ['/circulars', 'Circulars', Megaphone],
+    ['/notifications', 'Inbox', Bell],
   ],
   parent: [
     ['/today', 'Timeline', LayoutDashboard],
@@ -48,6 +54,7 @@ export function Shell() {
   const navigate = useNavigate()
   const [openBell, setOpenBell] = useState(false)
   const [palette, setPalette] = useState(false)
+  const [more, setMore] = useState(false)
   const [query, setQuery] = useState('')
   const role = session.profile?.role ?? 'student'
   const items = NAV[role]
@@ -55,6 +62,7 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPalette(false)
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPalette((open) => !open)
@@ -68,7 +76,13 @@ export function Shell() {
     const q = query.trim().toLowerCase()
     const links = items.map(([to, label]) => ({ to, label: String(label) }))
     const people = school.students.map((student) => ({ to: `/notes?student=${student.id}`, label: student.fullName }))
-    return [...links, ...people].filter((item) => !q || item.label.toLowerCase().includes(q)).slice(0, 8)
+    const seen = new Set<string>()
+    return [...links, ...people].filter((item) => {
+      const key = `${item.to}:${item.label}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return !q || item.label.toLowerCase().includes(q)
+    }).slice(0, 8)
   }, [query, items, school.students])
 
   if (session.loading || !session.profile) {
@@ -120,10 +134,14 @@ export function Shell() {
             <button type="button" className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--border)] md:hidden" aria-label="Toggle color theme" onClick={() => session.setTheme(session.theme === 'dark' ? 'light' : 'dark')}>
               {session.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
+            <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-2 text-xs font-semibold md:hidden" onClick={() => void session.signOutUser().then(() => navigate('/'))}>Sign out</button>
             <Avatar name={session.profile.displayName} color={session.profile.color} />
           </div>
         </header>
-        <div className="bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-950 dark:bg-amber-500/15 dark:text-amber-200">Demo mode – simulated access, shared sample data. {SIMULATED}</div>
+        <div className="bg-amber-100 px-4 py-2 text-sm font-semibold leading-5 text-amber-950 dark:bg-amber-500/15 dark:text-amber-200">
+          <span className="md:hidden">Demo mode · shared sample data. In-app only.</span>
+          <span className="hidden md:inline">Demo mode – simulated access, shared sample data. {SIMULATED}</span>
+        </div>
         {openBell ? (
           <div className="fixed right-4 top-20 z-30 w-[min(380px,calc(100%-2rem))] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl">
             <div className="mb-2 flex items-center justify-between">
@@ -146,12 +164,26 @@ export function Shell() {
         </main>
       </div>
       <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)] px-1 py-1 md:hidden" aria-label="Mobile">
-        {items.slice(0, 4).map(([to, label, Icon]) => (
+        {items.slice(0, 3).map(([to, label, Icon]) => (
           <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-14 flex-col items-center justify-center gap-1 text-sm font-semibold no-underline ${isActive ? 'text-[var(--primary)]' : 'text-[var(--muted)]'}`}>
             <Icon size={18} /> {label}
           </NavLink>
         ))}
+        <button type="button" className="flex min-h-14 flex-col items-center justify-center gap-1 text-sm font-semibold text-[var(--muted)]" onClick={() => setMore(true)}>
+          <Menu size={18} /> More
+        </button>
       </nav>
+      {more ? (
+        <div className="fixed inset-0 z-40 flex items-end bg-slate-950/40 md:hidden" onMouseDown={() => setMore(false)}>
+          <div className="w-full rounded-t-3xl bg-[var(--surface)] p-4 pb-8" onMouseDown={(event) => event.stopPropagation()}>
+            <p className="mb-2 font-semibold">More</p>
+            {items.slice(3).map(([to, label]) => (
+              <NavLink key={to} to={to} className="flex min-h-11 items-center font-semibold no-underline" onClick={() => setMore(false)}>{label}</NavLink>
+            ))}
+            <button type="button" className="mt-2 min-h-11 font-semibold" onClick={() => void session.signOutUser().then(() => navigate('/'))}>Sign out</button>
+          </div>
+        </div>
+      ) : null}
       {palette ? (
         <div className="fixed inset-0 z-40 grid place-items-start bg-slate-950/40 p-4 pt-24" onMouseDown={() => setPalette(false)}>
           <div className="mx-auto w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>

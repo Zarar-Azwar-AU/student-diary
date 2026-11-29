@@ -4,16 +4,19 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
-    function me() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        : { role: '', classIds: [], childIds: [], childClassIds: [], studentId: null };
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
     }
-    function role() {
-      return me().role;
+    function me() {
+      return exists(userPath(request.auth.uid))
+        ? get(userPath(request.auth.uid)).data
+        : { role: '', classIds: [], childIds: [], childClassIds: [], studentId: null, schoolId: '' };
+    }
+    function hasProfile() {
+      return signedIn() && me().role in ['admin', 'principal', 'teacher', 'student', 'parent'];
     }
     function isRole(name) {
-      return signedIn() && role() == name;
+      return hasProfile() && me().role == name;
     }
     function isAdmin() { return isRole('admin'); }
     function isPrincipal() { return isRole('principal'); }
@@ -53,6 +56,29 @@ service cloud.firestore {
           && request.resource.data.imageDataUrl.matches('^data:image/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$')
         );
     }
+    function seesAnnouncement(data) {
+      return isAdmin() || isPrincipal()
+        || data.scope == 'school'
+        || teaches(data.classId)
+        || inMyClass(data.classId)
+        || parentOfClass(data.classId);
+    }
+    function person(uid) {
+      return get(userPath(uid)).data;
+    }
+    function knownAction() {
+      return request.resource.data.action in [
+        'attendance.save',
+        'demo.seed',
+        'bulk_import',
+        'homework.post',
+        'note.save',
+        'kudos.save',
+        'circular.publish',
+        'meeting.schedule',
+        'meeting.respond'
+      ];
+    }
 
     match /meta/{id} {
       allow read: if signedIn();
@@ -68,19 +94,20 @@ service cloud.firestore {
     }
 
     match /schools/{id} {
-      allow read: if signedIn();
+      allow read: if hasProfile();
       allow write: if isAdmin();
     }
 
     match /users/{uid} {
-      allow read: if signedIn();
+      allow get: if isAdmin() || isPrincipal() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin() || isPrincipal();
       allow create: if isAdmin() || (
         request.auth.uid == uid
         && bootstrapOpen()
         && request.resource.data.role == 'admin'
         && request.resource.data.email == request.auth.token.email
       );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && request.auth.uid != uid;
       allow update: if isAdmin() || (
         request.auth.uid == uid
         && request.resource.data.role == resource.data.role
@@ -94,27 +121,31 @@ service cloud.firestore {
     }
 
     match /classes/{id} {
-      allow read: if signedIn();
+      allow read: if hasProfile();
       allow write: if isAdmin();
     }
 
     match /students/{id} {
-      allow read: if signedIn() && (
+      allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(id) || parentOf(id)
       );
       allow write: if isAdmin();
     }
 
     match /attendance/{id} {
-      allow read: if signedIn() && (
-        isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
-      );
-      allow create, update: if teaches(request.resource.data.classId) || adminImport();
+      allow read: if isAdmin() || isPrincipal() || teaches(resource.data.classId);
+      allow create, update: if teaches(request.resource.data.classId);
+      allow delete: if isAdmin();
+    }
+
+    match /marks/{id} {
+      allow read: if isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId);
+      allow create, update: if teaches(request.resource.data.classId);
       allow delete: if isAdmin();
     }
 
     match /homework/{id} {
-      allow read: if signedIn() && (
+      allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
       );
       allow create, update: if imageOk() && (teaches(request.resource.data.classId) || adminImport());
@@ -124,10 +155,15 @@ service cloud.firestore {
         function hw() {
           return get(/databases/$(database)/documents/homework/$(id)).data;
         }
-        allow read: if signedIn() && (
+        allow read: if hasProfile() && (
           isAdmin() || isPrincipal() || teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId)
         );
-        allow create, update: if ownStudent(studentId) || teaches(hw().classId) || adminImport();
+        allow create: if teaches(hw().classId) || adminImport();
+        allow update: if teaches(hw().classId) || adminImport() || (
+          ownStudent(studentId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state', 'completedAt'])
+          && request.resource.data.state == 'complete'
+        );
         allow delete: if isAdmin();
       }
 
@@ -139,7 +175,7 @@ service cloud.firestore {
         allow delete: if isAdmin();
 
         match /messages/{msgId} {
-          allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin();
+          allow read: if teaches(hw().classId) || ownStudent(studentId) || parentOf(studentId) || isAdmin() || isPrincipal();
           allow create: if (
             (ownStudent(studentId) || teaches(hw().classId)) && request.resource.data.authorId == request.auth.uid
           ) || adminImport();
@@ -149,15 +185,15 @@ service cloud.firestore {
     }
 
     match /notes/{id} {
-      allow read: if signedIn() && (
+      allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
       );
-      allow create, update: if teaches(request.resource.data.classId) || adminImport();
+      allow create, update: if teaches(request.resource.data.classId);
       allow delete: if isAdmin();
     }
 
     match /kudos/{id} {
-      allow read: if signedIn() && (
+      allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId)
       );
       allow create: if teaches(request.resource.data.classId) || adminImport();
@@ -165,24 +201,24 @@ service cloud.firestore {
     }
 
     match /announcements/{id} {
-      allow read: if signedIn() && (
-        isAdmin() || isPrincipal()
-        || resource.data.scope == 'school'
-        || teaches(resource.data.classId)
-        || inMyClass(resource.data.classId)
-        || parentOfClass(resource.data.classId)
-      );
+      allow read: if hasProfile() && seesAnnouncement(resource.data);
       allow create, update: if isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId)) || adminImport();
       allow delete: if isAdmin() || isPrincipal();
 
       match /reads/{uid} {
-        allow read: if signedIn();
-        allow write: if request.auth.uid == uid || isAdmin();
+        allow get: if isAdmin() || isPrincipal() || (signedIn() && request.auth.uid == uid);
+        allow list: if isAdmin() || isPrincipal() || (isTeacher() && teaches(get(/databases/$(database)/documents/announcements/$(id)).data.classId));
+        allow create, update: if isAdmin() || (
+          request.auth.uid == uid
+          && exists(/databases/$(database)/documents/announcements/$(id))
+          && seesAnnouncement(get(/databases/$(database)/documents/announcements/$(id)).data)
+        );
+        allow delete: if isAdmin();
       }
     }
 
     match /meetings/{id} {
-      allow read: if signedIn() && (
+      allow read: if hasProfile() && (
         isAdmin() || isPrincipal()
         || resource.data.teacherId == request.auth.uid
         || resource.data.parentId == request.auth.uid
@@ -198,8 +234,29 @@ service cloud.firestore {
     }
 
     match /notifications/{id} {
-      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if (isTeacher() || isPrincipal() || isAdmin()) && request.resource.data.schoolId == me().schoolId;
+      allow read: if hasProfile() && (resource.data.uid == request.auth.uid || isAdmin() || isPrincipal());
+      allow create: if adminImport() || (
+        hasProfile()
+        && request.resource.data.schoolId == me().schoolId
+        && request.resource.data.uid is string
+        && (
+          isPrincipal()
+          || (
+            teaches(request.resource.data.classId)
+            && (
+              request.resource.data.classId in person(request.resource.data.uid).classIds
+              || request.resource.data.classId in person(request.resource.data.uid).childClassIds
+            )
+          )
+          || (
+            isStudent()
+            && request.resource.data.classId in me().classIds
+            && person(request.resource.data.uid).role == 'teacher'
+            && request.resource.data.classId in person(request.resource.data.uid).classIds
+          )
+          || (isParent() && person(request.resource.data.uid).role == 'principal')
+        )
+      );
       allow update: if resource.data.uid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
       allow delete: if isAdmin();
@@ -207,7 +264,9 @@ service cloud.firestore {
 
     match /auditLogs/{id} {
       allow read: if isAdmin() || isPrincipal();
-      allow create: if signedIn() && request.resource.data.actorId == request.auth.uid;
+      allow create: if (isAdmin() || isPrincipal() || isTeacher())
+        && request.resource.data.actorId == request.auth.uid
+        && knownAction();
       allow delete: if isAdmin();
     }
   }

@@ -6,7 +6,12 @@ export async function compressDiaryImage(file: File): Promise<string> {
   if (!['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.type)) {
     throw new Error('Attach a JPG, PNG, GIF, or WEBP image.')
   }
-  const bitmap = await createImageBitmap(file)
+  let bitmap: ImageBitmap
+  try {
+    bitmap = await createImageBitmap(file)
+  } catch {
+    throw new Error('That file isn’t a JPG, PNG, GIF, or WEBP image we can show.')
+  }
   const scale = Math.min(1, 1280 / Math.max(bitmap.width, 1))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(bitmap.width * scale))

@@ -12,6 +12,7 @@ export function bundleWrites(bundle: Bundle): WriteOp[] {
   for (const [id, data] of Object.entries(bundle.classes)) push(`classes/${id}`, data)
   for (const [id, data] of Object.entries(bundle.students)) push(`students/${id}`, data)
   for (const [id, data] of Object.entries(bundle.attendance)) push(`attendance/${id}`, data)
+  for (const [id, data] of Object.entries(bundle.marks)) push(`marks/${id}`, data)
   for (const [id, data] of Object.entries(bundle.homework)) push(`homework/${id}`, data)
   bundle.submissions.forEach((row) => push(`homework/${row.homeworkId}/submissions/${row.studentId}`, {
     state: row.state, completedAt: row.completedAt, flagReason: row.flagReason, importBatch: true,

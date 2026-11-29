@@ -1,4 +1,4 @@
-import { Line, LineChart, ResponsiveContainer, Tooltip } from 'recharts'
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Link } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 import { Badge, Card, CountUp, Ring, statusTone } from '../components/ui'
@@ -52,7 +52,7 @@ function Principal() {
         <p className="text-blue-100">{greeting(profile?.displayName ?? '')} · Term 2 · Lahore</p>
         <h1 className="mt-1 text-3xl font-bold">School pulse</h1>
         <div className="mt-5 grid gap-3 md:grid-cols-4">
-          <Kpi label="Enrolled" value={school.students.length} hint="Across 6 classes" light />
+          <Kpi label="Enrolled" value={school.students.length} hint={`Across ${school.classes.length} classes`} light />
           <Kpi label="Today’s attendance" value={totalToday ? Math.round((todayCounts.present / totalToday) * 100) : 0} suffix="%" hint={`${todayCounts.absent} absent · ${todayCounts.late} late`} spark={trend} light />
           <Kpi label="Homework done" value={school.submissions.length ? Math.round((complete / school.submissions.length) * 100) : 0} suffix="%" hint={`${complete} of ${school.submissions.length}`} light />
           <Kpi label="Meetings waiting" value={pendingMeetings} hint="Parent replies still open" light />
@@ -64,7 +64,10 @@ function Principal() {
           <div className="h-56 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={trend}>
-                <Line type="monotone" dataKey="v" stroke="#2563EB" strokeWidth={3} dot={false} />
+                <CartesianGrid stroke="var(--border)" vertical={false} />
+                <XAxis dataKey="day" tick={{ fontSize: 12 }} />
+                <YAxis domain={[60, 100]} tick={{ fontSize: 12 }} unit="%" width={40} />
+                <Line type="monotone" dataKey="v" name="Present" stroke="#2563EB" strokeWidth={3} dot={false} />
                 <Tooltip />
               </LineChart>
             </ResponsiveContainer>
@@ -90,7 +93,7 @@ function Principal() {
                     const counts = tally(row?.marks)
                     const total = counts.present + counts.late + counts.absent + counts.excused
                     const pct = total ? counts.present / total : 0
-                    return <td key={day}><span title={`${room.name} ${day}: ${Math.round(pct * 100)}% present`} className="block h-7 rounded-md" style={{ background: `rgba(15,118,110,${0.15 + pct * 0.85})` }} /></td>
+                    return <td key={day}><span title={`${room.name} ${day}: ${total ? Math.round(pct * 100) : 0}% present`} className="block h-7 rounded-md text-center text-[10px] leading-7 text-white" style={{ background: total ? `rgba(15,118,110,${0.25 + pct * 0.75})` : 'var(--surface-2)', color: pct > 0.7 ? '#fff' : 'var(--navy)' }}>{total ? Math.round(pct * 100) : ''}</span></td>
                   })}
                 </tr>
               ))}
@@ -107,7 +110,9 @@ function Principal() {
           <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">Circulars</h2><Link to="/circulars" className="text-sm font-semibold">Open</Link></div>
           {school.announcements.map((item) => {
             const signed = school.reads.filter((read) => read.announcementId === item.id && read.signedAt).length
-            const parents = school.users.filter((user) => user.role === 'parent').length || 1
+            const parents = (item.scope === 'class'
+              ? school.users.filter((user) => user.role === 'parent' && user.childClassIds.includes(item.classId ?? ''))
+              : school.users.filter((user) => user.role === 'parent')).length || 1
             return <div key={item.id} className="py-2"><p className="font-semibold">{item.title}</p><div className="mt-1 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--teal)]" style={{ width: `${Math.min(100, (signed / parents) * 100)}%` }} /></div><p className="text-xs text-[var(--muted)]">{signed} / {parents} guardians acknowledged</p></div>
           })}
         </Card>
@@ -134,7 +139,7 @@ function TeacherHome() {
   const room = school.classes.find((item) => item.id === classId)
   const roster = school.students.filter((student) => student.classId === classId)
   const today = school.attendance.find((row) => row.classId === classId && row.date === school.today)
-  const questions = 1
+  const questions = school.notifications.filter((item) => !item.readAt && item.title.startsWith('Question from'))
   return (
     <div className="space-y-5">
       <div>
@@ -148,7 +153,7 @@ function TeacherHome() {
           <p className="text-sm text-[var(--warning)]">{today ? 'Open the roster to update' : 'About 30 seconds for the whole class'}</p>
         </Link>
         <Card><p className="text-sm text-[var(--muted)]">Homework live</p><p className="text-2xl font-bold"><CountUp value={school.homework.length} /></p></Card>
-        <Card><p className="text-sm text-[var(--muted)]">Open questions</p><p className="text-2xl font-bold">{questions}</p><Link to="/homework/hw_fractions?student=stu_saad">Reply to Saad</Link></Card>
+        <Card><p className="text-sm text-[var(--muted)]">Open questions</p><p className="text-2xl font-bold"><CountUp value={questions.length} /></p>{questions[0] ? <Link to={questions[0].href}>Open the latest question</Link> : <p className="text-sm text-[var(--muted)]">None waiting</p>}</Card>
       </div>
       <Card>
         <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Class grid</h2><Link to="/attendance" className="rounded-[10px] bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-white no-underline">Mark attendance</Link></div>
@@ -227,8 +232,7 @@ function ParentHome() {
   const { profile } = useSession()
   const [childId, setChildId] = useState(profile?.childIds[0] ?? '')
   const child = school.students.find((student) => student.id === childId) ?? school.students[0]
-  const attendance = school.attendance.find((row) => row.classId === child?.classId && row.date === school.today)
-  const mark = child ? attendance?.marks[child.id] : undefined
+  const mark = school.marks.find((row) => row.studentId === child?.id && row.date === school.today)
   const homework = school.homework.filter((item) => item.classId === child?.classId)
   const timeline = useMemo(() => {
     if (!child) return []
@@ -264,7 +268,7 @@ function ParentHome() {
         {timeline.map((item) => (
           <div key={item.id} className="flex gap-3">
             <span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ background: item.kind === 'Star' ? '#F59E0B' : item.kind === 'Note' ? '#7C3AED' : '#2563EB' }} />
-            <Card className="flex-1"><p className="text-xs font-bold uppercase text-[var(--muted)]">{item.kind}</p><p>{item.title}</p></Card>
+            <Card className="flex-1"><p className="text-xs font-bold uppercase text-[var(--muted)]">{item.kind} · {child?.fullName}</p><p>{item.title}</p><p className="text-xs text-[var(--muted)]">{item.at.slice(0, 10)}</p></Card>
           </div>
         ))}
       </div>

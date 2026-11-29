@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing'
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore'
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
 
 let env: RulesTestEnvironment
@@ -82,7 +82,10 @@ describe('firestore rules', () => {
     await assertFails(setDoc(doc(admin, 'notes/note_new'), {
       schoolId: 'oakridge', studentId: 'stu_saad', classId: 'class_5b', teacherId: 'admin_imran', subject: 'Math', body: 'Admin should not write this note.', createdAt: '2026-11-02T00:00:00.000Z',
     }))
-    await assertSucceeds(setDoc(doc(admin, 'attendance/import_class_5b'), attendance('class_5b', { importBatch: true })))
+    await assertFails(setDoc(doc(admin, 'attendance/import_class_5b'), attendance('class_5b', { importBatch: true })))
+    await assertFails(setDoc(doc(admin, 'notes/note_saad'), {
+      schoolId: 'oakridge', studentId: 'stu_saad', classId: 'class_5b', teacherId: 'admin_imran', subject: 'Math', body: 'Admin should not overwrite this note.', createdAt: '2026-11-02T00:00:00.000Z', importBatch: true,
+    }))
   })
 
   it('limits a teacher to assigned classes', async () => {
@@ -134,5 +137,70 @@ describe('homework images and bootstrap', () => {
     await assertSucceeds(setDoc(doc(fresh, 'users/fresh_admin'), user('admin', { email: 'imran.qureshi@oakridge.test' })))
     await assertSucceeds(updateDoc(doc(fresh, 'meta/bootstrap'), { done: true }))
     await assertFails(updateDoc(doc(fresh, 'meta/bootstrap'), { done: false }))
+  })
+})
+
+describe('privacy boundaries from the live report', () => {
+  const mark = (studentId: string, status = 'present') => ({
+    schoolId: 'oakridge', classId: 'class_5b', studentId, date: '2026-11-27', status, note: status === 'late' ? 'After the bell' : '', recordedBy: 'teacher_tahira',
+  })
+
+  it('stops a profile-less account and a student from reading the user directory or classes', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'classes/class_5b'), { schoolId: 'oakridge', code: '5-B', name: 'Grade 5-B', grade: '5', section: 'B', room: '104', leadTeacherId: 'teacher_tahira', teacherIds: ['teacher_tahira'] })
+    })
+    const stranger = env.authenticatedContext('stranger').firestore()
+    await assertFails(getDocs(collection(stranger, 'users')))
+    await assertFails(getDocs(collection(stranger, 'classes')))
+    await assertFails(getDoc(doc(stranger, 'users/student_saad')))
+    const saad = env.authenticatedContext('student_saad').firestore()
+    await assertFails(getDocs(collection(saad, 'users')))
+    await assertFails(getDoc(doc(saad, 'users/parent_ayesha')))
+    await assertSucceeds(getDoc(doc(saad, 'users/student_saad')))
+  })
+
+  it('gives students and parents only their own attendance marks', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const database = context.firestore()
+      await setDoc(doc(database, 'attendance/2026-11-27_class_5b'), attendance('class_5b'))
+      await setDoc(doc(database, 'marks/2026-11-27_stu_saad'), mark('stu_saad', 'late'))
+      await setDoc(doc(database, 'marks/2026-11-27_stu_ali'), mark('stu_ali', 'absent'))
+    })
+    const saad = env.authenticatedContext('student_saad').firestore()
+    await assertFails(getDoc(doc(saad, 'attendance/2026-11-27_class_5b')))
+    await assertSucceeds(getDoc(doc(saad, 'marks/2026-11-27_stu_saad')))
+    await assertFails(getDoc(doc(saad, 'marks/2026-11-27_stu_ali')))
+    const ayesha = env.authenticatedContext('parent_ayesha').firestore()
+    await assertFails(getDoc(doc(ayesha, 'attendance/2026-11-27_class_5b')))
+    await assertSucceeds(getDoc(doc(ayesha, 'marks/2026-11-27_stu_saad')))
+    await assertFails(getDoc(doc(ayesha, 'marks/2026-11-27_stu_ali')))
+  })
+
+  it('stops forged audit entries, spoofed notifications, and stray circular receipts', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'announcements/ann_trip'), { schoolId: 'oakridge', scope: 'school', classId: null, title: 'Trip', body: 'Read this notice before Friday.', requiresAck: true, authorId: 'admin_imran', createdAt: '2026-11-01T00:00:00.000Z' })
+      await setDoc(doc(context.firestore(), 'announcements/ann_trip/reads/parent_ayesha'), { readAt: '2026-11-01T00:00:00.000Z', signedAt: '2026-11-01T00:00:00.000Z', signature: 'Ayesha', studentId: 'stu_saad' })
+    })
+    const saad = env.authenticatedContext('student_saad').firestore()
+    await assertFails(setDoc(doc(saad, 'auditLogs/forged'), { schoolId: 'oakridge', actorId: 'student_saad', action: 'perm.test', detail: 'nope', createdAt: '2026-11-02T00:00:00.000Z' }))
+    await assertFails(getDocs(collection(saad, 'announcements/ann_trip/reads')))
+    await assertFails(setDoc(doc(saad, 'announcements/missing/reads/student_saad'), { readAt: '2026-11-02T00:00:00.000Z', signedAt: null, signature: null, studentId: 'stu_saad' }))
+    const tahira = env.authenticatedContext('teacher_tahira').firestore()
+    await assertFails(setDoc(doc(tahira, 'notifications/spoof'), { schoolId: 'oakridge', uid: 'parent_other', classId: 'class_5b', priority: 'urgent', title: 'Spoof', body: 'no', href: '/', readAt: null, deliveryLabel: 'sim', createdAt: '2026-11-02T00:00:00.000Z' }))
+    await assertSucceeds(setDoc(doc(tahira, 'notifications/real'), { schoolId: 'oakridge', uid: 'parent_ayesha', classId: 'class_5b', priority: 'action', title: 'Saad Khan was marked late', body: 'sim', href: '/timeline', readAt: null, deliveryLabel: 'sim', createdAt: '2026-11-02T00:00:00.000Z' }))
+    await assertSucceeds(setDoc(doc(tahira, 'auditLogs/ok'), { schoolId: 'oakridge', actorId: 'teacher_tahira', action: 'attendance.save', detail: 'saved', createdAt: '2026-11-02T00:00:00.000Z' }))
+  })
+
+  it('lets a student mark only their own work complete', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'homework/hw1/submissions/stu_saad'), { state: 'pending', completedAt: null, flagReason: 'Watch this', importBatch: true })
+    })
+    const saad = env.authenticatedContext('student_saad').firestore()
+    await assertFails(setDoc(doc(saad, 'homework/hw1/submissions/stu_saad'), { state: 'graded-A+', completedAt: '2026-11-02T00:00:00.000Z', flagReason: null }))
+    await assertSucceeds(updateDoc(doc(saad, 'homework/hw1/submissions/stu_saad'), { state: 'complete', completedAt: '2026-11-02T00:00:00.000Z' }))
+    await env.withSecurityRulesDisabled(async (context) => {
+      const after = await getDoc(doc(context.firestore(), 'homework/hw1/submissions/stu_saad'))
+      if (after.data()?.flagReason !== 'Watch this') throw new Error('flag was wiped')
+    })
   })
 })

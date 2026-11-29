@@ -1,50 +1,93 @@
-import { collection, deleteDoc, doc, getDocs, writeBatch, type Firestore } from 'firebase/firestore'
-import { buildBundle, DEFAULT_UIDS, type PersonaUids } from './bundle'
-import { bundleWrites } from './writes'
-import { PERSONAS } from '../lib/types'
+import { initializeApp, getApp } from 'firebase/app'
+import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from 'firebase/auth'
+import { collection, connectFirestoreEmulator, doc, getDocs, getFirestore, writeBatch, type DocumentReference, type Firestore } from 'firebase/firestore'
+import { buildBundle, DEFAULT_UIDS, STAFF_ACCOUNTS, type PersonaUids } from './bundle'
+import { bundleWrites, type WriteOp } from './writes'
+import { DEMO_PASSWORD, PERSONAS } from '../lib/types'
 
-async function wipe(db: Firestore, name: string) {
-  const snap = await getDocs(collection(db, name))
-  for (const item of snap.docs) {
-    if (name === 'homework') {
-      const submissions = await getDocs(collection(db, 'homework', item.id, 'submissions'))
-      for (const sub of submissions.docs) {
-        const messages = await getDocs(collection(db, 'homework', item.id, 'threads', sub.id, 'messages'))
-        for (const message of messages.docs) await deleteDoc(message.ref)
-        await deleteDoc(sub.ref)
-      }
+const DEMO_EMAILS = new Set([
+  ...PERSONAS.map((persona) => persona.email),
+  ...STAFF_ACCOUNTS.map((staff) => staff.email),
+])
+
+function useEmulator() {
+  const fromProcess = typeof process !== 'undefined' && Boolean(process.env?.FIRESTORE_EMULATOR_HOST || process.env?.FIREBASE_AUTH_EMULATOR_HOST)
+  const fromVite = typeof import.meta !== 'undefined' && import.meta.env?.VITE_USE_EMULATORS === 'true'
+  return fromProcess || fromVite
+}
+
+async function commitChunks(database: Firestore, ops: { ref: DocumentReference; data?: Record<string, unknown>; kind: 'set' | 'delete' }[]) {
+  for (let index = 0; index < ops.length; index += 400) {
+    const batch = writeBatch(database)
+    for (const op of ops.slice(index, index + 400)) {
+      if (op.kind === 'delete') batch.delete(op.ref)
+      else batch.set(op.ref, op.data ?? {})
     }
-    if (name === 'announcements') {
-      const reads = await getDocs(collection(db, 'announcements', item.id, 'reads'))
-      for (const read of reads.docs) await deleteDoc(read.ref)
-    }
-    await deleteDoc(item.ref)
+    await batch.commit()
   }
+}
+
+async function teacherDatabase(label: string, email: string) {
+  const app = initializeApp(getApp().options, `reset-${label}-${Date.now()}`)
+  const auth = getAuth(app)
+  const database = getFirestore(app)
+  if (useEmulator()) {
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
+    connectFirestoreEmulator(database, '127.0.0.1', 8080)
+  }
+  await signInWithEmailAndPassword(auth, email, DEMO_PASSWORD)
+  return database
 }
 
 export async function resetDemoData(db: Firestore, keepUid: string, uids?: Partial<PersonaUids>) {
   const existing = await getDocs(collection(db, 'users'))
   const byEmail = new Map(existing.docs.map((item) => [String(item.data().email), item.id]))
-  const ids: PersonaUids = {
-    parveen: uids?.parveen || byEmail.get(PERSONAS[0].email) || DEFAULT_UIDS.parveen,
-    imran: keepUid,
-    tahira: uids?.tahira || byEmail.get(PERSONAS[2].email) || DEFAULT_UIDS.tahira,
-    saad: uids?.saad || byEmail.get(PERSONAS[3].email) || DEFAULT_UIDS.saad,
-    ayesha: uids?.ayesha || byEmail.get(PERSONAS[4].email) || DEFAULT_UIDS.ayesha,
+  const ids: PersonaUids = { ...DEFAULT_UIDS, ...uids, imran: keepUid }
+  ids.parveen = uids?.parveen || byEmail.get(PERSONAS[0].email) || DEFAULT_UIDS.parveen
+  ids.tahira = uids?.tahira || byEmail.get(PERSONAS[2].email) || DEFAULT_UIDS.tahira
+  ids.saad = uids?.saad || byEmail.get(PERSONAS[3].email) || DEFAULT_UIDS.saad
+  ids.ayesha = uids?.ayesha || byEmail.get(PERSONAS[4].email) || DEFAULT_UIDS.ayesha
+  for (const staff of STAFF_ACCOUNTS) ids[staff.key] = uids?.[staff.key] || byEmail.get(staff.email) || DEFAULT_UIDS[staff.key]
+
+  const homework = await getDocs(collection(db, 'homework'))
+  const announcements = await getDocs(collection(db, 'announcements'))
+  const submissionSnaps = await Promise.all(homework.docs.map((item) => getDocs(collection(db, 'homework', item.id, 'submissions'))))
+  const messageSnaps = await Promise.all(submissionSnaps.flatMap((snap) => snap.docs.map((sub) => {
+    const homeworkId = sub.ref.parent.parent?.id ?? ''
+    return getDocs(collection(db, 'homework', homeworkId, 'threads', sub.id, 'messages'))
+  })))
+  const messages = messageSnaps.flatMap((snap) => snap.docs.map((row) => row.ref))
+  const submissionRefs = submissionSnaps.flatMap((snap) => snap.docs.map((row) => row.ref))
+  const reads = (await Promise.all(announcements.docs.map((item) => getDocs(collection(db, 'announcements', item.id, 'reads'))))).flatMap((snap) => snap.docs.map((row) => row.ref))
+  const topNames = ['notifications', 'meetings', 'kudos', 'notes', 'attendance', 'marks', 'announcements', 'homework', 'students', 'classes', 'auditLogs', 'schools']
+  const tops = (await Promise.all(topNames.map((name) => getDocs(collection(db, name))))).flatMap((snap) => snap.docs.map((row) => row.ref))
+  const extraUsers = existing.docs.filter((item) => item.id !== keepUid && !DEMO_EMAILS.has(String(item.data().email))).map((item) => item.ref)
+  const deletes = [
+    ...messages,
+    ...submissionRefs,
+    ...reads,
+    ...tops,
+    ...extraUsers,
+  ]
+  await commitChunks(db, deletes.map((ref) => ({ ref, kind: 'delete' as const })))
+
+  const bundle = buildBundle(new Date(), ids)
+  const ops = bundleWrites(bundle).map((op) => op.path.startsWith('auditLogs/') ? { ...op, data: { ...op.data, actorId: keepUid } } : op)
+  const teacherOwned = (op: WriteOp) => op.path.startsWith('attendance/') || op.path.startsWith('marks/') || op.path.startsWith('notes/')
+  const adminOps = ops.filter((op) => !teacherOwned(op))
+  await commitChunks(db, adminOps.map((op) => ({ ref: doc(db, op.path), data: op.data, kind: 'set' as const })))
+
+  const emailByUid = new Map(Object.entries(bundle.users).map(([id, user]) => [id, user.email]))
+  const grouped = new Map<string, WriteOp[]>()
+  for (const op of ops.filter(teacherOwned)) {
+    const owner = String(op.data.recordedBy || op.data.teacherId || '')
+    grouped.set(owner, [...(grouped.get(owner) ?? []), op])
   }
-  for (const name of ['notifications', 'meetings', 'kudos', 'notes', 'attendance', 'announcements', 'homework', 'students', 'classes', 'auditLogs', 'users', 'schools']) {
-    if (name === 'users') {
-      const snap = await getDocs(collection(db, name))
-      for (const item of snap.docs) if (item.id !== keepUid) await deleteDoc(item.ref)
-      continue
-    }
-    await wipe(db, name)
-  }
-  const ops = bundleWrites(buildBundle(new Date(), ids)).map((op) => op.path.startsWith('auditLogs/') ? { ...op, data: { ...op.data, actorId: keepUid } } : op)
-  for (let index = 0; index < ops.length; index += 400) {
-    const batch = writeBatch(db)
-    for (const op of ops.slice(index, index + 400)) batch.set(doc(db, op.path), op.data)
-    await batch.commit()
+  for (const [owner, rows] of grouped) {
+    const email = emailByUid.get(owner)
+    if (!email) continue
+    const database = await teacherDatabase(owner.slice(0, 8), email)
+    await commitChunks(database, rows.map((op) => ({ ref: doc(database, op.path), data: op.data, kind: 'set' as const })))
   }
   return ops.length
 }

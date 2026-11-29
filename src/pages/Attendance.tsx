@@ -17,8 +17,14 @@ export function Attendance() {
   const [marks, setMarks] = useState<Record<string, AttendanceMark>>({})
   const [busy, setBusy] = useState(false)
   useEffect(() => { setMarks(existing?.marks ?? {}) }, [existing, activeClass])
+  const family = profile?.role === 'student' || profile?.role === 'parent'
+  const familyIds = profile?.role === 'parent' ? profile.childIds : [profile?.studentId ?? '']
   const counts = { present: 0, late: 0, absent: 0, excused: 0 }
-  for (const mark of Object.values(marks)) counts[mark.status] += 1
+  if (family) {
+    for (const mark of school.marks.filter((row) => row.date === school.today && familyIds.includes(row.studentId))) counts[mark.status] += 1
+  } else {
+    for (const mark of Object.values(marks)) counts[mark.status] += 1
+  }
   const readOnly = profile?.role !== 'teacher'
 
   async function save() {
@@ -98,12 +104,15 @@ function History() {
   const school = useSchool()
   const { profile } = useSession()
   const ids = profile?.role === 'parent' ? profile.childIds : [profile?.studentId ?? '']
-  const rows = school.attendance.flatMap((row) => ids.filter((id) => row.marks[id]).map((id) => ({ id: `${row.id}-${id}`, date: row.date, status: row.marks[id].status, name: school.students.find((student) => student.id === id)?.fullName ?? id })))
+  const rows = school.marks
+    .filter((row) => ids.includes(row.studentId))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.studentId.localeCompare(b.studentId))
+    .slice(0, 16)
   return (
     <div className="space-y-2">
       <h2 className="font-semibold">Recent marks</h2>
-      {rows.slice(-12).reverse().map((row) => (
-        <Card key={row.id}><div className="flex items-center justify-between"><span>{row.name} · {row.date}</span><Badge tone={statusTone(row.status)}>{row.status}</Badge></div></Card>
+      {rows.map((row) => (
+        <Card key={row.id}><div className="flex items-center justify-between gap-2"><span>{school.students.find((student) => student.id === row.studentId)?.fullName ?? row.studentId} · {row.date}</span><Badge tone={statusTone(row.status)}>{row.status}</Badge></div></Card>
       ))}
     </div>
   )

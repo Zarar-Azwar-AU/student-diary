@@ -1,12 +1,14 @@
 import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore'
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { db } from './firebase'
-import { karachiToday } from '../seed/bundle'
+import { diaryDay } from '../seed/bundle'
 import { useSession } from './session'
 import type {
   AnnouncementDoc,
   AttendanceDoc,
+  AuditDoc,
   ClassDoc,
+  MarkDoc,
   HomeworkDoc,
   KudosDoc,
   MeetingDoc,
@@ -28,6 +30,7 @@ interface SchoolValue {
   classes: WithId<ClassDoc>[]
   students: WithId<StudentDoc>[]
   attendance: WithId<AttendanceDoc>[]
+  marks: WithId<MarkDoc>[]
   homework: WithId<HomeworkDoc>[]
   submissions: SubmissionDoc[]
   notes: WithId<NoteDoc>[]
@@ -37,6 +40,7 @@ interface SchoolValue {
   meetings: WithId<MeetingDoc>[]
   notifications: WithId<NoticeDoc>[]
   users: WithId<UserProfile>[]
+  auditLogs: WithId<AuditDoc>[]
   refresh: () => void
 }
 
@@ -53,8 +57,9 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [data, setData] = useState<Omit<SchoolValue, 'loading' | 'error' | 'refresh' | 'today'> | null>(null)
+  const loaded = useRef(false)
   const [notifications, setNotifications] = useState<WithId<NoticeDoc>[]>([])
-  const today = karachiToday()
+  const today = diaryDay()
 
   useEffect(() => {
     if (!uid) return
@@ -66,7 +71,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!profile || !uid) return
     let cancel = false
-    setLoading(true)
+    if (!loaded.current) setLoading(true)
     setError('')
     ;(async () => {
       const classIds = profile.role === 'parent' ? profile.childClassIds : profile.classIds
@@ -91,15 +96,24 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
             })()
             : (await Promise.all(classIds.map((id) => mapped<StudentDoc>('students', 'classId', id)))).flat()
 
-      const attendance = profile.role === 'principal' || profile.role === 'admin'
-        ? await mapped<AttendanceDoc>('attendance', 'schoolId', SCHOOL_ID)
-        : (await Promise.all(classIds.map((id) => mapped<AttendanceDoc>('attendance', 'classId', id)))).flat()
+      const ownIds = profile.role === 'student' ? [profile.studentId ?? ''] : profile.role === 'parent' ? profile.childIds : []
+      const family = profile.role === 'student' || profile.role === 'parent'
+      const attendance = family
+        ? []
+        : profile.role === 'principal' || profile.role === 'admin'
+          ? await mapped<AttendanceDoc>('attendance', 'schoolId', SCHOOL_ID)
+          : (await Promise.all(classIds.map((id) => mapped<AttendanceDoc>('attendance', 'classId', id)))).flat()
+      const marks = family
+        ? (await Promise.all(ownIds.filter(Boolean).map((id) => mapped<MarkDoc>('marks', 'studentId', id)))).flat()
+        : []
+      const auditLogs = profile.role === 'admin' || profile.role === 'principal'
+        ? await mapped<AuditDoc>('auditLogs', 'schoolId', SCHOOL_ID)
+        : []
 
       const homework = profile.role === 'principal' || profile.role === 'admin'
         ? await mapped<HomeworkDoc>('homework', 'schoolId', SCHOOL_ID)
         : (await Promise.all(classIds.map((id) => mapped<HomeworkDoc>('homework', 'classId', id)))).flat()
 
-      const ownIds = profile.role === 'student' ? [profile.studentId ?? ''] : profile.role === 'parent' ? profile.childIds : []
       const submissions = (await Promise.all(homework.map(async (item) => {
         if (ownIds.length) {
           const rows = await Promise.all(ownIds.map(async (studentId) => {
@@ -156,7 +170,8 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
         : []
 
       if (!cancel) {
-        setData({ classes, students, attendance, homework, submissions, notes, kudos, announcements, reads, meetings, notifications: [], users })
+        setData({ classes, students, attendance, marks, homework, submissions, notes, kudos, announcements, reads, meetings, notifications: [], users, auditLogs })
+        loaded.current = true
         setLoading(false)
       }
     })().catch((reason: unknown) => {
@@ -175,6 +190,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     classes: data?.classes ?? [],
     students: data?.students ?? [],
     attendance: data?.attendance ?? [],
+    marks: data?.marks ?? [],
     homework: data?.homework ?? [],
     submissions: data?.submissions ?? [],
     notes: data?.notes ?? [],
@@ -184,6 +200,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     meetings: data?.meetings ?? [],
     notifications,
     users: data?.users ?? [],
+    auditLogs: data?.auditLogs ?? [],
     refresh: () => setTick((value) => value + 1),
   }), [loading, error, today, data, notifications])
 

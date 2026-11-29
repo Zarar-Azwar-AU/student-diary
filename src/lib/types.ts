@@ -61,6 +61,16 @@ export interface AttendanceDoc {
   importBatch?: boolean
 }
 
+export interface MarkDoc {
+  schoolId: string
+  classId: string
+  studentId: string
+  date: string
+  status: AttendanceStatus
+  note: string
+  recordedBy: string
+}
+
 export interface HomeworkDoc {
   schoolId: string
   classId: string
@@ -155,6 +165,7 @@ export interface MeetingDoc {
 export interface NoticeDoc {
   schoolId: string
   uid: string
+  classId?: string | null
   priority: Priority
   title: string
   body: string
@@ -162,6 +173,7 @@ export interface NoticeDoc {
   readAt: string | null
   deliveryLabel: string
   createdAt: string
+  importBatch?: boolean
 }
 
 export interface AuditDoc {
