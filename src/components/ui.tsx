@@ -13,7 +13,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="fixed right-4 top-20 z-50 flex w-[min(360px,calc(100%-2rem))] flex-col gap-2" aria-live="polite">
         {toasts.map((toast) => (
-          <button key={toast.id} type="button" className="rounded-2xl bg-[var(--navy)] px-4 py-3 text-left text-sm text-white shadow-lg" onClick={() => setToasts((current) => current.filter((item) => item.id !== toast.id))}>
+          <button key={toast.id} type="button" className="rounded-2xl border border-white/15 px-4 py-3 text-left text-sm font-medium shadow-lg" style={{ background: 'var(--toast-bg)', color: 'var(--toast-fg)' }} onClick={() => setToasts((current) => current.filter((item) => item.id !== toast.id))}>
             {toast.message}
           </button>
         ))}

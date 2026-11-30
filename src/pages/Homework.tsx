@@ -102,7 +102,7 @@ function Composer() {
           setError(''); setFile(next)
         }} /></Field>
         {error ? <p className="text-sm text-[var(--danger)]" role="alert">{error}</p> : null}
-        <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white disabled:opacity-60" disabled={posting}>{posting ? 'Posting…' : 'Post to the class diary'}</button>
+        <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white disabled:opacity-60" disabled={posting}>{posting ? 'Posting…' : 'Post to the class diary'}</button>
       </form>
     </Card>
   )
@@ -138,7 +138,7 @@ export function HomeworkDetail() {
           {item.imageDataUrl ? <img src={item.imageDataUrl} alt="Homework attachment" className="mt-3 max-h-64 rounded-xl" /> : <p className="mt-2 text-sm text-[var(--muted)]">No photo attached. Images must be under 1 MB and are stored in the diary, not Cloud Storage.</p>}
         </Card>
         {profile?.role === 'student' && mine?.state !== 'complete' ? (
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white" onClick={() => {
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => {
             if (!profile.studentId) return
             void completeHomework(id, profile.studentId).then(() => {
               if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) void confetti({ particleCount: 90, spread: 70, origin: { y: 0.7 } })
@@ -183,7 +183,7 @@ export function HomeworkDetail() {
             }).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') })
           }}>
             <textarea className={inputClass} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white">Send</button>
+            <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white">Send</button>
           </form>
         ) : null}
       </Card>

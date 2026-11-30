@@ -69,7 +69,7 @@ export function Circulars() {
             </div>
             {(profile?.role === 'principal' || profile?.role === 'admin') ? <p className="mt-2 text-sm text-[var(--muted)]">{signed} / {parents} guardians acknowledged · {item.createdAt.slice(0, 10)}</p> : <p className="mt-2 text-xs text-[var(--muted)]">{item.createdAt.slice(0, 10)}</p>}
             {(profile?.role === 'principal' || profile?.role === 'admin') ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--teal)]" style={{ width: `${Math.min(100, (signed / parents) * 100)}%` }} /></div> : null}
-            {profile?.role === 'parent' && item.requiresAck && !mine?.signedAt ? <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white" onClick={() => setOpen(item.id)}>Acknowledge & sign</button> : null}
+            {profile?.role === 'parent' && item.requiresAck && !mine?.signedAt ? <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => setOpen(item.id)}>Acknowledge & sign</button> : null}
           </Card>
         )
       })}
@@ -79,7 +79,7 @@ export function Circulars() {
           <label className="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I have read this notice and I am the linked guardian.</label>
           <SignPad />
           <Field label="Type your full name"><input className={inputClass} value={name} onChange={(event) => setName(event.target.value)} /></Field>
-          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white disabled:opacity-50" disabled={!checked || name.trim().length < 3} onClick={() => {
+          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-50" disabled={!checked || name.trim().length < 3} onClick={() => {
             if (!uid) return
             void acknowledge({ announcementId: open, uid, studentId: profile?.childIds[0] ?? null, signature: name.trim() }).then(() => { toast('Signed. The receipt is stored in the diary.'); setOpen(null); school.refresh() })
           }}>Confirm signature</button>
@@ -117,7 +117,7 @@ function AnnouncementForm() {
         <input className={inputClass} placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
         <textarea className={inputClass} placeholder="Notice" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Notice" />
         {profile?.role === 'principal' ? <label className="text-sm"><input type="checkbox" checked={requiresAck} onChange={(event) => setRequiresAck(event.target.checked)} /> Ask guardians to acknowledge</label> : null}
-        <button className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white" type="submit">Publish</button>
+        <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white" type="submit">Publish</button>
       </form>
     </Card>
   )
@@ -147,8 +147,8 @@ export function Meetings() {
           </div>
           {profile?.role === 'parent' ? (
             <div className="mt-3 flex gap-2">
-              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'accepted', meeting.scheduledBy).then(() => { toast('Accepted. No email was sent.'); school.refresh() })}>Accept</button>
-              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'declined', meeting.scheduledBy).then(() => { toast('Declined. No email was sent.'); school.refresh() })}>Decline</button>
+              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'accepted', meeting.scheduledBy).then(() => { toast('Accepted. No email was sent.'); school.refresh() })}>Accept</button>
+              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger-fill)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'declined', meeting.scheduledBy).then(() => { toast('Declined. No email was sent.'); school.refresh() })}>Decline</button>
             </div>
           ) : null}
         </Card>
@@ -179,7 +179,7 @@ export function Meetings() {
               <option value="">Class teacher</option>
               {uniquePeople(school.users.filter((user) => user.role === 'teacher')).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
             </select>
-            <button className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white" type="submit">Send invitation</button>
+            <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white" type="submit">Send invitation</button>
           </form>
         </Card>
       ) : null}
@@ -321,7 +321,7 @@ export function AdminPage() {
         <div className="mt-2 grid gap-2 md:grid-cols-3">
           <select className={inputClass} value={parentId} onChange={(event) => setParentId(event.target.value)} aria-label="Guardian">{school.users.filter((user) => user.role === 'parent').map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select>
           <select className={inputClass} value={studentId} onChange={(event) => setStudentId(event.target.value)} aria-label="Student to link">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white disabled:opacity-60" disabled={!parentId || !studentId} onClick={() => {
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white disabled:opacity-60" disabled={!parentId || !studentId} onClick={() => {
             const parent = school.users.find((user) => user.id === parentId)
             const student = school.students.find((item) => item.id === studentId)
             if (!parent || !student || !uid) return
@@ -339,7 +339,7 @@ export function AdminPage() {
           <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)} aria-label="Teacher">{teachers.map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}</select>
           <select className={inputClass} value={classId} onChange={(event) => setClassId(event.target.value)} aria-label="Class">{school.classes.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={asLead} onChange={(event) => setAsLead(event.target.checked)} /> Set as lead</label>
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] font-semibold text-white disabled:opacity-60" disabled={!teacherId || !classId} onClick={() => {
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white disabled:opacity-60" disabled={!teacherId || !classId} onClick={() => {
             const teacher = school.users.find((user) => user.id === teacherId)
             const room = school.classes.find((item) => item.id === classId)
             if (!teacher || !room || !uid) return
@@ -379,7 +379,7 @@ export function AdminPage() {
         <p className="text-sm text-[var(--muted)]">Restores the fictional Oakridge roster. Auth logins stay. No email is sent. Demo accounts stay signed in.</p>
         {confirm ? <p className="mt-2 text-sm">Replace the shared diary with the seeded Oakridge roster?</p> : null}
         <div className="mt-2 flex gap-2">
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger)] px-4 font-semibold text-white disabled:opacity-60" disabled={busy} onClick={() => {
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger-fill)] px-4 font-semibold text-white disabled:opacity-60" disabled={busy} onClick={() => {
             if (!confirm) { setConfirm(true); return }
             if (!uid) return
             setBusy(true)
@@ -571,17 +571,17 @@ export function ImportWizard() {
     <div className="space-y-4">
       <h1 className="text-3xl font-bold text-[var(--navy)]">Import wizard</h1>
       <div className="flex flex-wrap items-center gap-2">
-        <ol className="flex flex-wrap gap-2 text-sm font-semibold">{['Choose', 'Upload', 'Validate', 'Done'].map((label, index) => <li key={label} className={`rounded-full px-3 py-1 ${step === index ? 'bg-[var(--primary)] text-white' : 'bg-[var(--surface-2)]'}`}>{index + 1}. {label}</li>)}</ol>
+        <ol className="flex flex-wrap gap-2 text-sm font-semibold">{['Choose', 'Upload', 'Validate', 'Done'].map((label, index) => <li key={label} className={`rounded-full px-3 py-1 ${step === index ? 'bg-[var(--fill)] text-white' : 'bg-[var(--surface-2)]'}`}>{index + 1}. {label}</li>)}</ol>
         {step > 0 ? <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 text-sm font-semibold" onClick={() => { setFileError(''); setStep(step - 1) }}>Back</button> : null}
       </div>
       {fileError ? <p className="rounded-xl bg-[var(--danger-bg)] p-3 text-sm text-[var(--danger)]" role="alert">{fileError}</p> : null}
       {step === 0 ? (
         <Card>
-          <div className="flex flex-wrap gap-2">{TEMPLATES.map((item) => <button key={item} type="button" className={`min-h-11 rounded-full px-3 font-semibold capitalize ${type === item ? 'bg-[var(--primary)] text-white' : 'border border-[var(--border)]'}`} onClick={() => setType(item)}>{item}</button>)}</div>
+          <div className="flex flex-wrap gap-2">{TEMPLATES.map((item) => <button key={item} type="button" className={`min-h-11 rounded-full px-3 font-semibold capitalize ${type === item ? 'bg-[var(--fill)] text-white' : 'border border-[var(--border)]'}`} onClick={() => setType(item)}>{item}</button>)}</div>
           <div className="mt-3 flex gap-2">
             <a className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 py-2 font-semibold no-underline" href={`/templates/${type}.csv`} download>Download CSV template</a>
             <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 font-semibold" onClick={() => download('xlsx')}>Download Excel template</button>
-            <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-3 font-semibold text-white" onClick={() => setStep(1)}>Continue</button>
+            <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-3 font-semibold text-white" onClick={() => setStep(1)}>Continue</button>
           </div>
         </Card>
       ) : null}
@@ -622,8 +622,8 @@ export function ImportWizard() {
             </table>
           </div>
           <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={createLogins} onChange={(event) => setCreateLogins(event.target.checked)} /> Create demo logins (password OakridgeDemo!26)</label>
-          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white" onClick={() => void commit()}>Import valid rows</button>
-          {progress ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--primary)]" style={{ width: `${progress}%` }} /></div> : null}
+          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => void commit()}>Import valid rows</button>
+          {progress ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${progress}%` }} /></div> : null}
         </Card>
       ) : null}
       {step === 3 ? <Card><h2 className="text-xl font-semibold">Import finished</h2><p className="text-sm text-[var(--muted)]">An audit log entry was written. Delivery of any alerts remains simulated.</p></Card> : null}

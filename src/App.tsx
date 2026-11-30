@@ -1,14 +1,22 @@
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Shell } from './components/Shell'
 import { useSession } from './lib/session'
 import { SchoolProvider } from './lib/school'
 import { Launcher } from './pages/Launcher'
-import { Attendance } from './pages/Attendance'
-import { HomeworkDetail, HomeworkList } from './pages/Homework'
-import { AdminPage, Circulars, ImportWizard, Meetings, Notes, NotificationsPage } from './pages/More'
-import { Today } from './pages/Today'
-import type { ReactNode } from 'react'
 import type { Role } from './lib/types'
+
+const Today = lazy(() => import('./pages/Today').then((mod) => ({ default: mod.Today })))
+const Attendance = lazy(() => import('./pages/Attendance').then((mod) => ({ default: mod.Attendance })))
+const HomeworkList = lazy(() => import('./pages/Homework').then((mod) => ({ default: mod.HomeworkList })))
+const HomeworkDetail = lazy(() => import('./pages/Homework').then((mod) => ({ default: mod.HomeworkDetail })))
+const diary = () => import('./pages/More')
+const Notes = lazy(() => diary().then((mod) => ({ default: mod.Notes })))
+const Circulars = lazy(() => diary().then((mod) => ({ default: mod.Circulars })))
+const Meetings = lazy(() => diary().then((mod) => ({ default: mod.Meetings })))
+const NotificationsPage = lazy(() => diary().then((mod) => ({ default: mod.NotificationsPage })))
+const AdminPage = lazy(() => diary().then((mod) => ({ default: mod.AdminPage })))
+const ImportWizard = lazy(() => diary().then((mod) => ({ default: mod.ImportWizard })))
 
 const KNOWN = ['/today', '/attendance', '/homework', '/notes', '/circulars', '/meetings', '/notifications', '/timeline', '/admin', '/import']
 
@@ -34,7 +42,7 @@ function NotFound() {
       <div>
         <h1 className="text-3xl font-bold text-[var(--navy)]">That page is not in the diary</h1>
         <p className="mt-2 text-[var(--muted)]">Check the address, or go back to today.</p>
-        <a href="/today" className="mt-4 inline-block rounded-[10px] bg-[var(--primary)] px-4 py-2 font-semibold text-white no-underline">Back to today</a>
+        <a href="/today" className="mt-4 inline-block rounded-[10px] bg-[var(--fill)] px-4 py-2 font-semibold text-white no-underline">Back to today</a>
       </div>
     </div>
   )
@@ -43,6 +51,7 @@ function NotFound() {
 export function App() {
   const session = useSession()
   return (
+    <Suspense fallback={<div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening the diary…</div>}>
     <Routes>
       <Route path="/" element={session.user && session.profile ? <Navigate to="/today" replace /> : <Launcher />} />
       <Route element={<Guard />}>
@@ -61,5 +70,6 @@ export function App() {
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>
+    </Suspense>
   )
 }

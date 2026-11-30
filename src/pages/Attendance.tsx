@@ -72,7 +72,7 @@ export function Attendance() {
       {!readOnly ? (
         <div className="flex flex-wrap gap-2">
           <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 font-semibold" onClick={() => setMarks(Object.fromEntries(roster.map((student) => [student.id, { status: 'present' as const, note: marks[student.id]?.note ?? '' }])))}>Mark all present</button>
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--primary)] px-4 font-semibold text-white shadow-[var(--glow)] disabled:opacity-60" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save & notify parents'}</button>
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white shadow-[var(--glow)] disabled:opacity-60" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save & notify parents'}</button>
         </div>
       ) : <p className="text-sm text-[var(--muted)]">This roster is read-only for your role.</p>}
       {profile?.role === 'student' || profile?.role === 'parent' ? null : <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -87,7 +87,7 @@ export function Attendance() {
               style={{ borderColor: status === 'present' ? '#15803D' : status === 'late' ? '#B45309' : status === 'absent' ? '#B91C1C' : status === 'excused' ? '#64748B' : 'var(--border)' }}
               onClick={() => setMarks((current) => ({ ...current, [student.id]: { status: cycleStatus(status), note: current[student.id]?.note ?? '' } }))}
             >
-              <span className="grid h-12 w-12 place-items-center rounded-full bg-[var(--primary)] text-sm font-bold text-white">{student.fullName.slice(0, 1)}</span>
+              <span className="grid h-12 w-12 place-items-center rounded-full bg-[var(--fill)] text-sm font-bold text-white">{student.fullName.slice(0, 1)}</span>
               <strong className="mt-2 block">{student.fullName}</strong>
               <span className="text-xs text-[var(--muted)]">Roll {student.rollNo}</span>
               <span className="mt-2 block"><Badge tone={statusTone(status)}>{status ?? 'Tap to mark'}</Badge></span>

@@ -96,7 +96,7 @@ export function Shell() {
     <div className="min-h-screen md:grid md:grid-cols-[256px_minmax(0,1fr)]">
       <aside className="sticky top-0 hidden h-screen flex-col border-r border-[var(--border)] bg-[var(--surface)] p-4 md:flex">
         <div className="mb-6 flex items-center gap-3">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--primary)] text-white">SD</span>
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--fill)] text-white">SD</span>
           <div>
             <strong className="block text-[var(--navy)]">Student Diary</strong>
             <span className="text-xs text-[var(--muted)]">Oakridge Academy</span>
@@ -105,7 +105,7 @@ export function Shell() {
         <p className="mb-2 px-2 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">{role}</p>
         <nav className="flex flex-col gap-1" aria-label="Primary">
           {items.map(([to, label, Icon]) => (
-            <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-semibold no-underline ${isActive ? 'bg-[var(--primary)] text-white' : 'text-[var(--text)] hover:bg-[var(--surface-2)]'}`}>
+            <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-semibold no-underline ${isActive ? 'bg-[var(--fill)] text-white' : 'text-[var(--text)] hover:bg-[var(--surface-2)]'}`}>
               <Icon size={18} /> {label}
             </NavLink>
           ))}
@@ -132,7 +132,7 @@ export function Shell() {
             </select>
             <button type="button" className="relative grid h-11 w-11 place-items-center rounded-xl border border-[var(--border)]" aria-label={`Notifications, ${unread.length} need attention`} onClick={() => setOpenBell((open) => !open)}>
               <Bell size={18} />
-              {unread.length > 0 ? <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--danger)] px-1 text-[10px] text-white">{unread.length}</span> : null}
+              {unread.length > 0 ? <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--danger-fill)] px-1 text-[10px] text-white">{unread.length}</span> : null}
             </button>
             <button type="button" className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--border)] md:hidden" aria-label="Toggle color theme" onClick={() => session.setTheme(session.theme === 'dark' ? 'light' : 'dark')}>
               {session.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
@@ -141,7 +141,7 @@ export function Shell() {
             <Avatar name={session.profile.displayName} color={session.profile.color} />
           </div>
         </header>
-        <div className="bg-amber-100 px-4 py-2 text-sm font-semibold leading-5 text-amber-950 dark:bg-amber-500/15 dark:text-amber-200">
+        <div className="px-4 py-2 text-sm font-semibold leading-5" style={{ background: 'var(--banner-bg)', color: 'var(--banner-fg)' }}>
           <span className="md:hidden">Demo mode · shared sample data. In-app only.</span>
           <span className="hidden md:inline">Demo mode – simulated access, shared sample data. {SIMULATED}</span>
         </div>

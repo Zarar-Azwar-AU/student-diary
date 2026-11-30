@@ -68,7 +68,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       try {
         await signInWithEmailAndPassword(auth, email.trim(), password)
       } catch {
-        setError('That demo login was rejected. Start the emulators and run npm run seed, then try again.')
+        setError('That email or password was not accepted.')
         throw new Error('sign-in failed')
       }
     },

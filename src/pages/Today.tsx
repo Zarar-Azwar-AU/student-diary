@@ -65,8 +65,8 @@ function Principal() {
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={trend}>
                 <CartesianGrid stroke="var(--border)" vertical={false} />
-                <XAxis dataKey="day" tick={{ fontSize: 12 }} />
-                <YAxis domain={[60, 100]} tick={{ fontSize: 12 }} unit="%" width={40} />
+                <XAxis dataKey="day" tick={{ fontSize: 12, fill: 'var(--muted)' }} />
+                <YAxis domain={[60, 100]} tick={{ fontSize: 12, fill: 'var(--muted)' }} unit="%" width={40} />
                 <Line type="monotone" dataKey="v" name="Present" stroke="#2563EB" strokeWidth={3} dot={false} />
                 <Tooltip />
               </LineChart>
@@ -93,7 +93,7 @@ function Principal() {
                     const counts = tally(row?.marks)
                     const total = counts.present + counts.late + counts.absent + counts.excused
                     const pct = total ? counts.present / total : 0
-                    return <td key={day}><span title={`${room.name} ${day}: ${total ? Math.round(pct * 100) : 0}% present`} className="block h-7 rounded-md text-center text-[10px] leading-7 text-white" style={{ background: total ? `rgba(15,118,110,${0.25 + pct * 0.75})` : 'var(--surface-2)', color: pct > 0.7 ? '#fff' : 'var(--navy)' }}>{total ? Math.round(pct * 100) : ''}</span></td>
+                    return <td key={day}><span title={`${room.name} ${day}: ${total ? Math.round(pct * 100) : 0}% present`} className="block h-7 rounded-md text-center text-[10px] leading-7 text-white" style={{ background: total ? `rgba(15,118,110,${0.25 + pct * 0.75})` : 'var(--surface-2)', color: pct > 0.65 ? '#ffffff' : '#172b4d' }}>{total ? Math.round(pct * 100) : ''}</span></td>
                   })}
                 </tr>
               ))}
@@ -156,7 +156,7 @@ function TeacherHome() {
         <Card><p className="text-sm text-[var(--muted)]">Open questions</p><p className="text-2xl font-bold"><CountUp value={questions.length} /></p>{questions[0] ? <Link to={questions[0].href}>Open the latest question</Link> : <p className="text-sm text-[var(--muted)]">None waiting</p>}</Card>
       </div>
       <Card>
-        <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Class grid</h2><Link to="/attendance" className="rounded-[10px] bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-white no-underline">Mark attendance</Link></div>
+        <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Class grid</h2><Link to="/attendance" className="rounded-[10px] bg-[var(--fill)] px-3 py-2 text-sm font-semibold text-white no-underline">Mark attendance</Link></div>
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
           {roster.map((student) => (
             <div key={student.id} className="rounded-2xl bg-[var(--surface-2)] p-2 text-center text-xs font-semibold">
@@ -179,7 +179,7 @@ function TeacherHome() {
                 </div>
                 <Badge tone={dueChip(item.dueAt).tone}>{dueChip(item.dueAt).text}</Badge>
               </div>
-              <div className="mt-3 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--primary)]" style={{ width: `${rows.length ? (done / rows.length) * 100 : 0}%` }} /></div>
+              <div className="mt-3 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${rows.length ? (done / rows.length) * 100 : 0}%` }} /></div>
               <p className="mt-1 text-sm text-[var(--muted)]">{done}/{rows.length || roster.length} done</p>
               <Link to={`/homework/${item.id}`} className="mt-2 inline-block text-sm font-semibold">Open</Link>
             </Card>
@@ -191,7 +191,7 @@ function TeacherHome() {
 }
 
 function AvatarDot({ name }: { name: string }) {
-  return <span className="mx-auto mb-1 grid h-10 w-10 place-items-center rounded-full bg-[var(--primary)] text-xs font-bold text-white">{name.slice(0, 1)}</span>
+  return <span className="mx-auto mb-1 grid h-10 w-10 place-items-center rounded-full bg-[var(--fill)] text-xs font-bold text-white">{name.slice(0, 1)}</span>
 }
 
 function StudentHome() {
@@ -259,7 +259,7 @@ function ParentHome() {
         <p className="mt-2">Attendance: <Badge tone={statusTone(mark?.status)}>{mark?.status ?? (child?.classId === 'class_5b' ? 'Not marked yet' : 'No mark')}</Badge></p>
         <p className="mt-2 text-sm text-[var(--muted)]">{homework.filter((item) => school.submissions.find((row) => row.homeworkId === item.id && row.studentId === child?.id)?.state !== 'complete').length} homework items still open</p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Link to="/meetings" className="rounded-[10px] bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-white no-underline">Review meetings</Link>
+          <Link to="/meetings" className="rounded-[10px] bg-[var(--fill)] px-3 py-2 text-sm font-semibold text-white no-underline">Review meetings</Link>
           <Link to="/circulars" className="rounded-[10px] border border-[var(--border)] px-3 py-2 text-sm font-semibold no-underline">Sign circular</Link>
         </div>
       </Card>
@@ -295,7 +295,7 @@ function AdminHome() {
       <Card>
         <h2 className="text-xl font-semibold">Import from Excel</h2>
         <p className="mt-1 text-sm text-[var(--muted)]">Classes, teachers, students, guardians, or attendance. Validation runs before anything is written.</p>
-        <Link to="/import" className="mt-3 inline-block rounded-[10px] bg-[var(--primary)] px-4 py-2 font-semibold text-white no-underline shadow-[var(--glow)]">Open import wizard</Link>
+        <Link to="/import" className="mt-3 inline-block rounded-[10px] bg-[var(--fill)] px-4 py-2 font-semibold text-white no-underline shadow-[var(--glow)]">Open import wizard</Link>
       </Card>
     </div>
   )
