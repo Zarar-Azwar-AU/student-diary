@@ -1,5 +1,6 @@
-import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore'
+import { collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, startAfter, where, type QueryDocumentSnapshot } from 'firebase/firestore'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { db } from './firebase'
 import { diaryDay } from '../seed/bundle'
 import { useSession } from './session'
@@ -8,13 +9,15 @@ import type {
   AttendanceDoc,
   AuditDoc,
   ClassDoc,
-  MarkDoc,
   HomeworkDoc,
   KudosDoc,
+  MarkDoc,
   MeetingDoc,
   NoteDoc,
   NoticeDoc,
   ReadDoc,
+  Role,
+  SchoolDoc,
   StudentDoc,
   SubmissionDoc,
   UserProfile,
@@ -23,10 +26,14 @@ import { SCHOOL_ID } from './types'
 
 type WithId<T> = T & { id: string }
 
-interface SchoolValue {
-  loading: boolean
-  error: string
-  today: string
+export interface SchoolStats {
+  students: number
+  guardians: number
+  people: number
+  inactive: number
+}
+
+interface SchoolData {
   classes: WithId<ClassDoc>[]
   students: WithId<StudentDoc>[]
   attendance: WithId<AttendanceDoc>[]
@@ -38,181 +45,329 @@ interface SchoolValue {
   announcements: WithId<AnnouncementDoc>[]
   reads: ReadDoc[]
   meetings: WithId<MeetingDoc>[]
-  notifications: WithId<NoticeDoc>[]
   users: WithId<UserProfile>[]
   auditLogs: WithId<AuditDoc>[]
+  stats: SchoolStats
+}
+
+interface SchoolValue extends SchoolData {
+  loading: boolean
+  error: string
+  today: string
+  notifications: WithId<NoticeDoc>[]
+  hasMoreUsers: boolean
   refresh: () => void
+  loadMoreUsers: () => Promise<void>
+  ensureStudents: () => void
   insertHomework: (item: WithId<HomeworkDoc>, rows: SubmissionDoc[]) => void
+  patchSubmission: (row: SubmissionDoc) => void
 }
 
 const SchoolContext = createContext<SchoolValue | null>(null)
+const EMPTY: SchoolData = {
+  classes: [], students: [], attendance: [], marks: [], homework: [], submissions: [],
+  notes: [], kudos: [], announcements: [], reads: [], meetings: [], users: [], auditLogs: [],
+  stats: { students: 0, guardians: 0, people: 0, inactive: 0 },
+}
+const PAGE = 25
 
-async function mapped<T>(path: string, field: string, value: string): Promise<(T & { id: string })[]> {
-  const snap = await getDocs(query(collection(db, path), where(field, '==', value)))
+function screenOf(path: string) {
+  if (path.startsWith('/homework/')) return 'homework-detail'
+  if (path.startsWith('/homework')) return 'homework'
+  if (path.startsWith('/attendance')) return 'attendance'
+  if (path.startsWith('/notes')) return 'notes'
+  if (path.startsWith('/circulars')) return 'circulars'
+  if (path.startsWith('/meetings')) return 'meetings'
+  if (path.startsWith('/admin')) return 'admin'
+  if (path.startsWith('/import')) return 'import'
+  if (path.startsWith('/notifications')) return 'inbox'
+  return 'today'
+}
+
+function slicesFor(path: string, role: Role) {
+  const screen = screenOf(path)
+  if (screen === 'inbox') return [] as const
+  if (screen === 'import') return ['classes'] as const
+  if (screen === 'admin') return ['users', 'students', 'classes', 'audit', 'meta'] as const
+  if (screen === 'notes') return ['notes', 'kudos', 'students', 'classes'] as const
+  if (screen === 'circulars') return ['announcements', 'reads', 'classes'] as const
+  if (screen === 'meetings') return ['meetings', 'students', 'classes'] as const
+  if (screen === 'attendance') return role === 'parent' || role === 'student' ? ['marks', 'students', 'classes'] as const : ['attendance', 'students', 'classes'] as const
+  if (screen === 'homework' || screen === 'homework-detail') {
+    return role === 'teacher' || role === 'principal' || role === 'admin'
+      ? ['homework', 'submissions', 'students', 'classes', 'media'] as const
+      : ['homework', 'submissions', 'students', 'classes', 'media'] as const
+  }
+  if (role === 'principal') return ['classes', 'attendance', 'homework', 'meetings', 'announcements', 'meta'] as const
+  if (role === 'admin') return ['classes', 'meta'] as const
+  if (role === 'teacher') return ['classes', 'students', 'attendance', 'homework'] as const
+  if (role === 'parent') return ['students', 'classes', 'marks', 'homework', 'submissions', 'notes', 'kudos', 'meetings', 'announcements'] as const
+  return ['students', 'classes', 'homework', 'submissions', 'notes', 'kudos'] as const
+}
+
+function daysBefore(iso: string, days: number) {
+  const [year, month, day] = iso.split('-').map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  date.setUTCDate(date.getUTCDate() - days)
+  return date.toISOString().slice(0, 10)
+}
+
+function rows<T>(snap: { docs: { id: string; data: () => unknown }[] }): WithId<T>[] {
   return snap.docs.map((item) => ({ id: item.id, ...(item.data() as T) }))
 }
 
 export function SchoolProvider({ children }: { children: ReactNode }) {
   const { profile, uid } = useSession()
+  const location = useLocation()
   const [tick, setTick] = useState(0)
+  const [wantStudents, setWantStudents] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [data, setData] = useState<Omit<SchoolValue, 'loading' | 'error' | 'refresh' | 'today' | 'insertHomework'> | null>(null)
-  const loaded = useRef(false)
+  const [data, setData] = useState<SchoolData>(EMPTY)
   const [notifications, setNotifications] = useState<WithId<NoticeDoc>[]>([])
+  const [hasMoreUsers, setHasMoreUsers] = useState(false)
+  const userCursor = useRef<QueryDocumentSnapshot | null>(null)
   const today = diaryDay()
 
   useEffect(() => {
     if (!uid) return
-    return onSnapshot(query(collection(db, 'notifications'), where('uid', '==', uid)), (snap) => {
-      setNotifications(snap.docs.map((item) => ({ id: item.id, ...(item.data() as NoticeDoc) })))
+    let unsub = () => {}
+    void import('firebase/firestore').then(({ onSnapshot, query: build, collection: col, where: by }) => {
+      unsub = onSnapshot(build(col(db, 'notifications'), by('uid', '==', uid)), (snap) => {
+        setNotifications(snap.docs.map((item) => ({ id: item.id, ...(item.data() as NoticeDoc) })))
+      })
     })
+    return () => unsub()
   }, [uid])
 
   useEffect(() => {
     if (!profile || !uid) return
     let cancel = false
-    if (!loaded.current) setLoading(true)
+    const role = profile.role
+    const path = location.pathname
+    const need = new Set<string>(slicesFor(path, role))
+    if (wantStudents) need.add('students')
+    const classIds = role === 'parent' ? profile.childClassIds : profile.classIds
+    const ownIds = role === 'student' ? [profile.studentId ?? ''].filter(Boolean) : role === 'parent' ? profile.childIds : []
+    const wide = path.startsWith('/homework') || path.startsWith('/attendance') || path.startsWith('/notes') || path.startsWith('/admin')
+    const homeworkLimit = role === 'principal' || role === 'admin' || path.startsWith('/homework') ? 24 : 8
+    const listLimit = wide ? 40 : 8
+    const cutoff = daysBefore(today, path.startsWith('/attendance') ? 21 : 16)
+    setLoading(true)
     setError('')
-    ;(async () => {
-      const classIds = profile.role === 'parent' ? profile.childClassIds : profile.classIds
-      const classes = profile.role === 'principal' || profile.role === 'admin'
-        ? await mapped<ClassDoc>('classes', 'schoolId', SCHOOL_ID)
-        : (await Promise.all(classIds.map(async (id) => {
-          const snap = await getDoc(doc(db, 'classes', id))
-          return snap.exists() ? { id, ...(snap.data() as ClassDoc) } : null
-        }))).filter((item): item is WithId<ClassDoc> => Boolean(item))
 
-      const students = profile.role === 'principal' || profile.role === 'admin'
-        ? await mapped<StudentDoc>('students', 'schoolId', SCHOOL_ID)
-        : profile.role === 'parent'
-          ? (await Promise.all(profile.childIds.map(async (id) => {
-            const snap = await getDoc(doc(db, 'students', id))
-            return snap.exists() ? { id, ...(snap.data() as StudentDoc) } : null
-          }))).filter((item): item is WithId<StudentDoc> => Boolean(item))
-          : profile.role === 'student'
-            ? await (async () => {
-              const snap = await getDoc(doc(db, 'students', profile.studentId ?? 'missing'))
-              return snap.exists() ? [{ id: snap.id, ...(snap.data() as StudentDoc) }] : []
-            })()
-            : (await Promise.all(classIds.map((id) => mapped<StudentDoc>('students', 'classId', id)))).flat()
+    const run = async () => {
+      const partial: Partial<SchoolData> = {}
+      const jobs: Promise<void>[] = []
 
-      const ownIds = profile.role === 'student' ? [profile.studentId ?? ''] : profile.role === 'parent' ? profile.childIds : []
-      const family = profile.role === 'student' || profile.role === 'parent'
-      const attendance = family
-        ? []
-        : profile.role === 'principal' || profile.role === 'admin'
-          ? await mapped<AttendanceDoc>('attendance', 'schoolId', SCHOOL_ID)
-          : (await Promise.all(classIds.map((id) => mapped<AttendanceDoc>('attendance', 'classId', id)))).flat()
-      const marks = family
-        ? (await Promise.all(ownIds.filter(Boolean).map((id) => mapped<MarkDoc>('marks', 'studentId', id)))).flat()
-        : []
-      const auditLogs = profile.role === 'admin' || profile.role === 'principal'
-        ? await mapped<AuditDoc>('auditLogs', 'schoolId', SCHOOL_ID)
-        : []
-
-      const homework = profile.role === 'principal' || profile.role === 'admin'
-        ? await mapped<HomeworkDoc>('homework', 'schoolId', SCHOOL_ID)
-        : (await Promise.all(classIds.map((id) => mapped<HomeworkDoc>('homework', 'classId', id)))).flat()
-
-      const submissions = (await Promise.all(homework.map(async (item) => {
-        if (ownIds.length) {
-          const rows = await Promise.all(ownIds.map(async (studentId) => {
-            const snap = await getDoc(doc(db, 'homework', item.id, 'submissions', studentId))
-            return snap.exists() ? [{ homeworkId: item.id, studentId, ...(snap.data() as Omit<SubmissionDoc, 'homeworkId' | 'studentId'>) }] : []
-          }))
-          return rows.flat()
+      if (need.has('meta')) jobs.push((async () => {
+        const snap = await getDoc(doc(db, 'schools', SCHOOL_ID))
+        const school = snap.data() as SchoolDoc | undefined
+        partial.stats = {
+          students: school?.studentCount ?? 0,
+          guardians: school?.guardianCount ?? 0,
+          people: school?.peopleCount ?? 0,
+          inactive: school?.inactiveCount ?? 0,
         }
-        const snap = await getDocs(collection(db, 'homework', item.id, 'submissions'))
-        return snap.docs.map((row) => ({ homeworkId: item.id, studentId: row.id, ...(row.data() as Omit<SubmissionDoc, 'homeworkId' | 'studentId'>) }))
-      }))).flat()
+      })())
 
-      const notes = profile.role === 'student'
-        ? await mapped<NoteDoc>('notes', 'studentId', profile.studentId ?? '')
-        : profile.role === 'parent'
-          ? (await Promise.all(profile.childIds.map((id) => mapped<NoteDoc>('notes', 'studentId', id)))).flat()
-          : profile.role === 'teacher'
-            ? (await Promise.all(classIds.map((id) => mapped<NoteDoc>('notes', 'classId', id)))).flat()
-            : await mapped<NoteDoc>('notes', 'schoolId', SCHOOL_ID)
-
-      const kudos = profile.role === 'student'
-        ? await mapped<KudosDoc>('kudos', 'studentId', profile.studentId ?? '')
-        : profile.role === 'parent'
-          ? (await Promise.all(profile.childIds.map((id) => mapped<KudosDoc>('kudos', 'studentId', id)))).flat()
-          : profile.role === 'teacher'
-            ? (await Promise.all(classIds.map((id) => mapped<KudosDoc>('kudos', 'classId', id)))).flat()
-            : await mapped<KudosDoc>('kudos', 'schoolId', SCHOOL_ID)
-
-      const announcements = profile.role === 'principal' || profile.role === 'admin'
-        ? await mapped<AnnouncementDoc>('announcements', 'schoolId', SCHOOL_ID)
-        : [
-          ...(await mapped<AnnouncementDoc>('announcements', 'scope', 'school')),
-          ...(await Promise.all(classIds.map((id) => mapped<AnnouncementDoc>('announcements', 'classId', id)))).flat(),
-        ]
-      const reads = (await Promise.all(announcements.map(async (item) => {
-        if (profile.role === 'principal' || profile.role === 'admin') {
-          const snap = await getDocs(collection(db, 'announcements', item.id, 'reads'))
-          return snap.docs.map((row) => ({ announcementId: item.id, uid: row.id, ...(row.data() as Omit<ReadDoc, 'announcementId' | 'uid'>) }))
+      if (need.has('classes')) jobs.push((async () => {
+        if (role === 'principal' || role === 'admin' || classIds.length === 0) {
+          partial.classes = await rows<ClassDoc>(await getDocs(query(collection(db, 'classes'), where('schoolId', '==', SCHOOL_ID), limit(12))))
+        } else if (classIds.length === 1) {
+          const snap = await getDoc(doc(db, 'classes', classIds[0]))
+          partial.classes = snap.exists() ? [{ id: snap.id, ...(snap.data() as ClassDoc) }] : []
+        } else {
+          partial.classes = await rows<ClassDoc>(await getDocs(query(collection(db, 'classes'), where('schoolId', '==', SCHOOL_ID), limit(12))))
+          partial.classes = partial.classes.filter((room) => classIds.includes(room.id))
         }
-        const snap = await getDoc(doc(db, 'announcements', item.id, 'reads', uid))
-        return snap.exists() ? [{ announcementId: item.id, uid, ...(snap.data() as Omit<ReadDoc, 'announcementId' | 'uid'>) }] : []
-      }))).flat()
+      })())
 
-      const meetings = profile.role === 'parent'
-        ? await mapped<MeetingDoc>('meetings', 'parentId', uid)
-        : profile.role === 'teacher'
-          ? await mapped<MeetingDoc>('meetings', 'teacherId', uid)
-          : profile.role === 'student'
-            ? await mapped<MeetingDoc>('meetings', 'studentId', profile.studentId ?? '')
-            : await mapped<MeetingDoc>('meetings', 'schoolId', SCHOOL_ID)
+      if (need.has('students')) jobs.push((async () => {
+        if (role === 'student') {
+          const snap = await getDoc(doc(db, 'students', profile.studentId ?? 'missing'))
+          partial.students = snap.exists() ? [{ id: snap.id, ...(snap.data() as StudentDoc) }] : []
+        } else if (role === 'parent' && ownIds.length) {
+          partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where(documentId(), 'in', ownIds.slice(0, 10)))))
+        } else if (role === 'teacher' && classIds.length) {
+          partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where('classId', classIds.length === 1 ? '==' : 'in', classIds.length === 1 ? classIds[0] : classIds.slice(0, 10)), limit(40))))
+        } else {
+          partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where('schoolId', '==', SCHOOL_ID), orderBy('fullName'), limit(wide ? 40 : 1))))
+        }
+      })())
 
-      const users = profile.role === 'admin' || profile.role === 'principal'
-        ? await mapped<UserProfile>('users', 'schoolId', SCHOOL_ID)
-        : []
+      if (need.has('attendance')) jobs.push((async () => {
+        if (role === 'teacher' && !path.startsWith('/attendance') && classIds[0]) {
+          const snap = await getDoc(doc(db, 'attendance', `${today}_${classIds[0]}`))
+          partial.attendance = snap.exists() ? [{ id: snap.id, ...(snap.data() as AttendanceDoc) }] : []
+          return
+        }
+        const field = role === 'teacher' && classIds[0] ? 'classId' : 'schoolId'
+        const value = field === 'classId' ? classIds[0] : SCHOOL_ID
+        partial.attendance = await rows<AttendanceDoc>(await getDocs(query(
+          collection(db, 'attendance'),
+          where(field, '==', value),
+          where('date', '>=', cutoff),
+          orderBy('date'),
+          limit(role === 'teacher' ? 30 : 100),
+        )))
+      })())
 
-      if (!cancel) {
-        setData({ classes, students, attendance, marks, homework, submissions, notes, kudos, announcements, reads, meetings, notifications: [], users, auditLogs })
-        loaded.current = true
-        setLoading(false)
+      if (need.has('marks') && ownIds.length) jobs.push((async () => {
+        partial.marks = await rows<MarkDoc>(await getDocs(query(
+          collection(db, 'marks'),
+          where('studentId', 'in', ownIds.slice(0, 10)),
+          where('date', '>=', cutoff),
+          orderBy('date'),
+          limit(40),
+        )))
+      })())
+
+      if (need.has('homework')) jobs.push((async () => {
+        if (path.startsWith('/homework/')) {
+          const id = path.split('/')[2]
+          const snap = id ? await getDoc(doc(db, 'homework', id)) : null
+          partial.homework = snap?.exists() ? [{ id: snap.id, ...(snap.data() as HomeworkDoc) }] : []
+          return
+        }
+        if (role === 'principal' || role === 'admin') {
+          partial.homework = await rows<HomeworkDoc>(await getDocs(query(collection(db, 'homework'), where('schoolId', '==', SCHOOL_ID), limit(homeworkLimit))))
+        } else if (classIds.length === 1) {
+          partial.homework = await rows<HomeworkDoc>(await getDocs(query(collection(db, 'homework'), where('classId', '==', classIds[0]), limit(homeworkLimit))))
+        } else if (classIds.length > 1) {
+          partial.homework = await rows<HomeworkDoc>(await getDocs(query(collection(db, 'homework'), where('classId', 'in', classIds.slice(0, 10)), limit(homeworkLimit))))
+        } else partial.homework = []
+      })())
+
+      if (need.has('notes')) jobs.push((async () => {
+        if (ownIds.length === 1) partial.notes = await rows<NoteDoc>(await getDocs(query(collection(db, 'notes'), where('studentId', '==', ownIds[0]), orderBy('createdAt', 'desc'), limit(listLimit))))
+        else if (ownIds.length > 1) partial.notes = await rows<NoteDoc>(await getDocs(query(collection(db, 'notes'), where('studentId', 'in', ownIds.slice(0, 10)), limit(listLimit))))
+        else if (role === 'teacher' && classIds[0]) partial.notes = await rows<NoteDoc>(await getDocs(query(collection(db, 'notes'), where('classId', '==', classIds[0]), limit(listLimit))))
+        else partial.notes = await rows<NoteDoc>(await getDocs(query(collection(db, 'notes'), where('schoolId', '==', SCHOOL_ID), limit(listLimit))))
+      })())
+
+      if (need.has('kudos')) jobs.push((async () => {
+        if (ownIds.length === 1) partial.kudos = await rows<KudosDoc>(await getDocs(query(collection(db, 'kudos'), where('studentId', '==', ownIds[0]), limit(listLimit))))
+        else if (ownIds.length > 1) partial.kudos = await rows<KudosDoc>(await getDocs(query(collection(db, 'kudos'), where('studentId', 'in', ownIds.slice(0, 10)), limit(listLimit))))
+        else if (role === 'teacher' && classIds[0]) partial.kudos = await rows<KudosDoc>(await getDocs(query(collection(db, 'kudos'), where('classId', '==', classIds[0]), limit(listLimit))))
+        else partial.kudos = await rows<KudosDoc>(await getDocs(query(collection(db, 'kudos'), where('schoolId', '==', SCHOOL_ID), limit(listLimit))))
+      })())
+
+      if (need.has('announcements')) jobs.push((async () => {
+        if (role === 'principal' || role === 'admin') {
+          partial.announcements = await rows<AnnouncementDoc>(await getDocs(query(collection(db, 'announcements'), where('schoolId', '==', SCHOOL_ID), limit(12))))
+        } else {
+          const [schoolWide, scoped] = await Promise.all([
+            getDocs(query(collection(db, 'announcements'), where('scope', '==', 'school'), limit(8))),
+            classIds.length === 1
+              ? getDocs(query(collection(db, 'announcements'), where('classId', '==', classIds[0]), limit(8)))
+              : classIds.length > 1
+                ? getDocs(query(collection(db, 'announcements'), where('classId', 'in', classIds.slice(0, 10)), limit(8)))
+                : Promise.resolve({ docs: [] as { id: string; data: () => AnnouncementDoc }[] }),
+          ])
+          partial.announcements = [...await rows<AnnouncementDoc>(schoolWide), ...await rows<AnnouncementDoc>(scoped)]
+        }
+      })())
+
+      if (need.has('meetings')) jobs.push((async () => {
+        const field = role === 'parent' ? 'parentId' : role === 'teacher' ? 'teacherId' : role === 'student' ? 'studentId' : 'schoolId'
+        const value = field === 'studentId' ? profile.studentId ?? '' : field === 'schoolId' ? SCHOOL_ID : uid
+        partial.meetings = await rows<MeetingDoc>(await getDocs(query(collection(db, 'meetings'), where(field, '==', value), limit(path === '/today' || path === '/timeline' ? 8 : 20))))
+      })())
+
+      if (need.has('users')) jobs.push((async () => {
+        const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID), orderBy('displayName'), limit(PAGE)))
+        userCursor.current = snap.docs.at(-1) ?? null
+        if (!cancel) setHasMoreUsers(snap.size === PAGE)
+        partial.users = await rows<UserProfile>(snap)
+      })())
+
+      if (need.has('audit')) jobs.push((async () => {
+        partial.auditLogs = await rows<AuditDoc>(await getDocs(query(collection(db, 'auditLogs'), where('schoolId', '==', SCHOOL_ID), orderBy('createdAt', 'desc'), limit(12))))
+      })())
+
+      await Promise.all(jobs)
+      let homework = partial.homework ?? []
+      let submissions: SubmissionDoc[] = []
+      if (need.has('submissions') && (ownIds.length || path.startsWith('/homework/'))) {
+        const ids = homework.map((item) => item.id)
+        if (path.startsWith('/homework/')) {
+          const homeworkId = path.split('/')[2]
+          if (homeworkId) {
+            const snap = await getDocs(query(collection(db, 'homework', homeworkId, 'submissions'), limit(40)))
+            submissions = snap.docs.map((row) => ({ homeworkId, studentId: row.id, ...(row.data() as Omit<SubmissionDoc, 'homeworkId' | 'studentId'>) }))
+          }
+        } else {
+          const rows = await Promise.all(ids.flatMap((homeworkId) => ownIds.map(async (studentId) => {
+            const snap = await getDoc(doc(db, 'homework', homeworkId, 'submissions', studentId))
+            return snap.exists() ? [{ homeworkId, studentId, ...(snap.data() as Omit<SubmissionDoc, 'homeworkId' | 'studentId'>) }] : []
+          })))
+          submissions = rows.flat()
+        }
       }
-    })().catch((reason: unknown) => {
+      let reads: ReadDoc[] = []
+      if (need.has('reads') && partial.announcements) {
+        const rows = await Promise.all(partial.announcements.map(async (item) => {
+          const snap = await getDoc(doc(db, 'announcements', item.id, 'reads', uid))
+          return snap.exists() ? [{ announcementId: item.id, uid, ...(snap.data() as Omit<ReadDoc, 'announcementId' | 'uid'>) }] : []
+        }))
+        reads = rows.flat()
+      }
+      if (cancel) return
+      setData((current) => ({
+        ...current,
+        ...partial,
+        homework: partial.homework ?? (need.has('homework') ? homework : current.homework),
+        submissions: need.has('submissions') ? submissions : current.submissions,
+        reads: need.has('reads') ? reads : current.reads,
+        stats: partial.stats ?? current.stats,
+      }))
+      setLoading(false)
+    }
+
+    void run().catch((reason: unknown) => {
       if (!cancel) {
         setError(reason instanceof Error ? reason.message : 'The diary could not be loaded.')
         setLoading(false)
       }
     })
     return () => { cancel = true }
-  }, [profile, uid, tick])
+  }, [profile, uid, location.pathname, tick, wantStudents, today])
 
   const insertHomework = useCallback((item: WithId<HomeworkDoc>, rows: SubmissionDoc[]) => {
-    setData((current) => current ? {
+    setData((current) => ({
       ...current,
       homework: [item, ...current.homework.filter((row) => row.id !== item.id)],
       submissions: [...rows, ...current.submissions.filter((row) => row.homeworkId !== item.id)],
-    } : current)
+    }))
   }, [])
 
+  const patchSubmission = useCallback((row: SubmissionDoc) => {
+    setData((current) => ({
+      ...current,
+      submissions: [row, ...current.submissions.filter((item) => !(item.homeworkId === row.homeworkId && item.studentId === row.studentId))],
+      homework: current.homework.map((item) => item.id === row.homeworkId && row.state === 'complete'
+        ? { ...item, pendingCount: Math.max(0, (item.pendingCount ?? 1) - 1), completeCount: (item.completeCount ?? 0) + 1 }
+        : item),
+    }))
+  }, [])
+
+  const loadMoreUsers = useCallback(async () => {
+    if (!userCursor.current) return
+    const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID), orderBy('displayName'), startAfter(userCursor.current), limit(PAGE)))
+    userCursor.current = snap.docs.at(-1) ?? userCursor.current
+    setHasMoreUsers(snap.size === PAGE)
+    const more = await rows<UserProfile>(snap)
+    setData((current) => ({ ...current, users: [...current.users, ...more] }))
+  }, [])
+
+  const ensureStudents = useCallback(() => setWantStudents(true), [])
+
   const value = useMemo<SchoolValue>(() => ({
-    loading,
-    error,
-    today,
-    classes: data?.classes ?? [],
-    students: data?.students ?? [],
-    attendance: data?.attendance ?? [],
-    marks: data?.marks ?? [],
-    homework: data?.homework ?? [],
-    submissions: data?.submissions ?? [],
-    notes: data?.notes ?? [],
-    kudos: data?.kudos ?? [],
-    announcements: data?.announcements ?? [],
-    reads: data?.reads ?? [],
-    meetings: data?.meetings ?? [],
-    notifications,
-    users: data?.users ?? [],
-    auditLogs: data?.auditLogs ?? [],
+    loading, error, today, ...data, notifications, hasMoreUsers,
     refresh: () => setTick((value) => value + 1),
-    insertHomework,
-  }), [loading, error, today, data, notifications, insertHomework])
+    loadMoreUsers, ensureStudents, insertHomework, patchSubmission,
+  }), [loading, error, today, data, notifications, hasMoreUsers, loadMoreUsers, ensureStudents, insertHomework, patchSubmission])
 
   return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>
 }

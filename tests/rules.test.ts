@@ -283,4 +283,26 @@ describe('privacy boundaries from the live report', () => {
     const admin = env.authenticatedContext('admin_imran').firestore()
     await assertFails(getDoc(doc(admin, 'notifications/urgent_ok')))
   })
+
+  it('stores homework photos beside the list and keeps completion counts honest', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'homework/hw1'), {
+        schoolId: 'oakridge', classId: 'class_5b', teacherId: 'teacher_tahira', subject: 'Mathematics', title: 'Fractions',
+        instructions: 'Show your steps in the notebook.', dueAt: '2026-11-30T00:00:00.000Z', hasImage: true,
+        pendingCount: 1, completeCount: 0, flaggedCount: 0, createdAt: '2026-11-01T00:00:00.000Z',
+      })
+      await setDoc(doc(context.firestore(), 'homework/hw1/submissions/stu_saad'), { state: 'pending', completedAt: null, flagReason: null })
+    })
+    const tahira = env.authenticatedContext('teacher_tahira').firestore()
+    const saad = env.authenticatedContext('student_saad').firestore()
+    const photo = `data:image/png;base64,${'A'.repeat(80)}`
+    await assertSucceeds(setDoc(doc(tahira, 'homework/hw1/media/main'), { imageDataUrl: photo }))
+    await assertSucceeds(getDoc(doc(saad, 'homework/hw1/media/main')))
+    await assertFails(setDoc(doc(saad, 'homework/hw1/media/main'), { imageDataUrl: photo }))
+    const batch = writeBatch(saad)
+    batch.update(doc(saad, 'homework/hw1/submissions/stu_saad'), { state: 'complete', completedAt: '2026-11-02T00:00:00.000Z' })
+    batch.update(doc(saad, 'homework/hw1'), { pendingCount: 0, completeCount: 1 })
+    await assertSucceeds(batch.commit())
+    await assertFails(updateDoc(doc(saad, 'homework/hw1'), { pendingCount: 0, completeCount: 9 }))
+  })
 })

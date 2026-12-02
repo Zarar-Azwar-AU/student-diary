@@ -53,6 +53,22 @@ service cloud.firestore {
           && request.resource.data.imageDataUrl.matches('^data:image/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$')
         );
     }
+    function studentProgress(homeworkId) {
+      return isStudent()
+        && inMyClass(resource.data.classId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingCount', 'completeCount'])
+        && request.resource.data.completeCount == resource.data.completeCount + 1
+        && request.resource.data.pendingCount == resource.data.pendingCount - 1
+        && getAfter(/databases/$(database)/documents/homework/$(homeworkId)/submissions/$(me().studentId)).data.state == 'complete';
+    }
+    function parentAck(announcementId) {
+      return isParent()
+        && seesAnnouncement(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['signedCount'])
+        && request.resource.data.signedCount == resource.data.signedCount + 1
+        && !exists(/databases/$(database)/documents/announcements/$(announcementId)/reads/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/announcements/$(announcementId)/reads/$(request.auth.uid)).data.signedAt is string;
+    }
     function seesAnnouncement(data) {
       return isAdmin() || isPrincipal()
         || data.scope == 'school'
@@ -231,8 +247,20 @@ service cloud.firestore {
       allow read: if hasProfile() && (
         isAdmin() || isPrincipal() || teaches(resource.data.classId) || inMyClass(resource.data.classId) || parentOfClass(resource.data.classId)
       );
-      allow create, update: if imageOk() && teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid;
+      allow create: if imageOk() && teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid;
+      allow update: if studentProgress(id) || (imageOk() && teaches(request.resource.data.classId) && request.resource.data.teacherId == request.auth.uid);
       allow delete: if isAdmin() || teaches(resource.data.classId);
+
+      match /media/{mediaId} {
+        function hw() {
+          return get(/databases/$(database)/documents/homework/$(id)).data;
+        }
+        allow read: if hasProfile() && (
+          isAdmin() || isPrincipal() || teaches(hw().classId) || inMyClass(hw().classId) || parentOfClass(hw().classId)
+        );
+        allow create, update: if imageOk() && teaches(hw().classId) && request.auth.uid == hw().teacherId;
+        allow delete: if isAdmin() || teaches(hw().classId);
+      }
 
       match /submissions/{studentId} {
         function hw() {
@@ -294,9 +322,12 @@ service cloud.firestore {
 
     match /announcements/{id} {
       allow read: if hasProfile() && seesAnnouncement(resource.data);
-      allow create, update: if request.resource.data.authorId == request.auth.uid && (
+      allow create: if request.resource.data.authorId == request.auth.uid && (
         isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId))
       );
+      allow update: if parentAck(id) || (request.resource.data.authorId == request.auth.uid && (
+        isPrincipal() || (isTeacher() && request.resource.data.scope == 'class' && teaches(request.resource.data.classId))
+      ));
       allow delete: if isAdmin() || isPrincipal();
 
       match /reads/{uid} {

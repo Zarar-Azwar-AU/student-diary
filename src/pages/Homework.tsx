@@ -1,5 +1,5 @@
 import confetti from 'canvas-confetti'
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore'
+import { collection, doc, getDoc, onSnapshot, orderBy, query } from 'firebase/firestore'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Badge, Card, Field, inputClass, statusTone, useToast } from '../components/ui'
@@ -80,13 +80,12 @@ function Composer() {
             const dueAt = new Date(form.dueAt).toISOString()
             school.insertHomework({
               id, schoolId: 'oakridge', classId: form.classId, teacherId: uid ?? '', subject: form.subject, title: form.title.trim(),
-              instructions: form.instructions.trim(), dueAt, imageDataUrl: null, createdAt: new Date().toISOString(),
+              instructions: form.instructions.trim(), dueAt, hasImage: Boolean(file), pendingCount: students.length, completeCount: 0, flaggedCount: 0, createdAt: new Date().toISOString(),
             }, students.map((studentId) => ({ homeworkId: id, studentId, state: 'pending' as const, completedAt: null, flagReason: null })))
             toast('Homework posted. Families will see it in the diary. No email was sent.')
             setForm({ ...form, title: '', instructions: '' })
             setFile(null)
             if (fileInput.current) fileInput.current.value = ''
-            school.refresh()
           })
           .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not post.'))
           .finally(() => setPosting(false))
@@ -117,7 +116,12 @@ export function HomeworkDetail() {
   const item = school.homework.find((row) => row.id === id)
   const studentId = profile?.role === 'student' ? profile.studentId ?? '' : params.get('student') || (profile?.role === 'parent' ? profile.childIds[0] ?? '' : '')
   const [messages, setMessages] = useState<{ id: string; authorId: string; body: string; createdAt: string }[]>([])
+  const [photo, setPhoto] = useState<string | null>(null)
   const [body, setBody] = useState('')
+  useEffect(() => {
+    if (!id || !item?.hasImage) { setPhoto(null); return }
+    void getDoc(doc(db, 'homework', id, 'media', 'main')).then((snap) => setPhoto((snap.data()?.imageDataUrl as string | undefined) ?? null))
+  }, [id, item?.hasImage])
   useEffect(() => {
     if (!id || !studentId) return
     return onSnapshot(query(collection(db, 'homework', id, 'threads', studentId, 'messages'), orderBy('createdAt')), (snap) => {
@@ -135,7 +139,7 @@ export function HomeworkDetail() {
         <Badge tone={dueChip(item.dueAt).tone}>{dueChip(item.dueAt).text}</Badge>
         <Card>
           <p>{item.instructions}</p>
-          {item.imageDataUrl ? <img src={item.imageDataUrl} alt="Homework attachment" className="mt-3 max-h-64 rounded-xl" /> : <p className="mt-2 text-sm text-[var(--muted)]">No photo attached. Images must be under 1 MB and are stored in the diary, not Cloud Storage.</p>}
+          {photo ? <img src={photo} alt="Homework attachment" className="mt-3 max-h-64 rounded-xl" /> : <p className="mt-2 text-sm text-[var(--muted)]">No photo attached. Images must be under 1 MB and are stored in the diary, not Cloud Storage.</p>}
         </Card>
         {profile?.role === 'student' && mine?.state !== 'complete' ? (
           <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => {
@@ -143,7 +147,7 @@ export function HomeworkDetail() {
             void completeHomework(id, profile.studentId).then(() => {
               if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) void confetti({ particleCount: 90, spread: 70, origin: { y: 0.7 } })
               toast('Marked complete. Nice work.')
-              school.refresh()
+              school.patchSubmission({ homeworkId: id, studentId: profile.studentId ?? '', state: 'complete', completedAt: new Date().toISOString(), flagReason: null })
             })
           }}>Mark complete</button>
         ) : null}

@@ -12,6 +12,7 @@ export function Launcher() {
   const [busy, setBusy] = useState(false)
 
   async function signIn(nextEmail: string, nextPassword: string) {
+    void import('../pages/Today')
     setBusy(true)
     try {
       await session.signInEmail(nextEmail, nextPassword)

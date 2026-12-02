@@ -1,4 +1,4 @@
-import { addDoc, collection, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { addDoc, collection, doc, getDoc, increment, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 import { compressDiaryImage } from './images'
 import { db } from './firebase'
 import { SCHOOL_ID, SIMULATED, type AttendanceMark, type AttendanceStatus } from './types'
@@ -86,9 +86,13 @@ export async function createHomework(input: {
     title: input.title,
     instructions: input.instructions,
     dueAt: input.dueAt,
-    imageDataUrl,
+    hasImage: Boolean(imageDataUrl),
+    pendingCount: input.studentIds.length,
+    completeCount: 0,
+    flaggedCount: 0,
     createdAt: new Date().toISOString(),
   })
+  if (imageDataUrl) batch.set(doc(db, 'homework', refDoc.id, 'media', 'main'), { imageDataUrl })
   for (const studentId of input.studentIds) {
     batch.set(doc(db, 'homework', refDoc.id, 'submissions', studentId), {
       state: 'pending', completedAt: null, flagReason: null,
@@ -99,15 +103,34 @@ export async function createHomework(input: {
 }
 
 export async function completeHomework(homeworkId: string, studentId: string) {
-  await updateDoc(doc(db, 'homework', homeworkId, 'submissions', studentId), {
+  const homeworkRef = doc(db, 'homework', homeworkId)
+  const current = await getDoc(homeworkRef)
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'homework', homeworkId, 'submissions', studentId), {
     state: 'complete', completedAt: new Date().toISOString(),
   })
+  if (typeof current.data()?.pendingCount === 'number') {
+    batch.update(homeworkRef, { pendingCount: increment(-1), completeCount: increment(1) })
+  }
+  await batch.commit()
 }
 
 export async function flagSubmission(homeworkId: string, studentId: string, reason: string) {
-  await updateDoc(doc(db, 'homework', homeworkId, 'submissions', studentId), {
-    state: 'flagged', flagReason: reason,
-  })
+  const homeworkRef = doc(db, 'homework', homeworkId)
+  const current = await getDoc(homeworkRef)
+  const submissionRef = doc(db, 'homework', homeworkId, 'submissions', studentId)
+  const submission = await getDoc(submissionRef)
+  const batch = writeBatch(db)
+  batch.update(submissionRef, { state: 'flagged', flagReason: reason })
+  const counts = current.data()
+  const previous = submission.data()?.state
+  if (typeof counts?.pendingCount === 'number' && previous && previous !== 'flagged') {
+    const patch: Record<string, unknown> = { flaggedCount: increment(1) }
+    if (previous === 'complete') patch.completeCount = increment(-1)
+    else patch.pendingCount = increment(-1)
+    batch.update(homeworkRef, patch)
+  }
+  await batch.commit()
 }
 
 export async function sendMessage(input: { homeworkId: string; studentId: string; authorId: string; body: string; classId: string; notifyUid: string; title: string; href: string; kind?: 'question' }) {
@@ -131,12 +154,17 @@ export async function sendMessage(input: { homeworkId: string; studentId: string
 }
 
 export async function acknowledge(input: { announcementId: string; uid: string; studentId: string | null; signature: string }) {
-  await setDoc(doc(db, 'announcements', input.announcementId, 'reads', input.uid), {
+  const ref = doc(db, 'announcements', input.announcementId)
+  const current = await getDoc(ref)
+  const batch = writeBatch(db)
+  batch.set(doc(db, 'announcements', input.announcementId, 'reads', input.uid), {
     readAt: new Date().toISOString(),
     signedAt: new Date().toISOString(),
     signature: input.signature,
     studentId: input.studentId,
   })
+  if (typeof current.data()?.signedCount === 'number') batch.update(ref, { signedCount: increment(1) })
+  await batch.commit()
 }
 
 export async function respondMeeting(id: string, response: 'accepted' | 'declined', principalId: string) {
@@ -168,7 +196,7 @@ export async function createKudos(data: Record<string, unknown>) {
 
 export async function createAnnouncement(data: Record<string, unknown>) {
   const ref = doc(collection(db, 'announcements'))
-  await setDoc(ref, { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data })
+  await setDoc(ref, { schoolId: SCHOOL_ID, signedCount: 0, audienceCount: 0, createdAt: new Date().toISOString(), ...data })
   return ref.id
 }
 

@@ -267,6 +267,23 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
       const subject = classId === 'class_5b' && n === 0 ? 'Mathematics' : subjects[(classIndex + n) % subjects.length]
       const dueOffset = n === 0 ? 2 : n === 1 ? 4 : -2
       const dueDay = addDays(karachiToday(now), dueOffset)
+      let pendingCount = 0
+      let completeCount = 0
+      for (const studentId of byClass[classId]) {
+        const pending = id === 'hw_fractions' && (studentId === 'stu_saad' || studentId === 'stu_ali')
+        const overdue = dueOffset < 0 && studentId.endsWith('2')
+        const state = pending || overdue ? 'pending' : 'complete'
+        if (state === 'pending') pendingCount += 1
+        else completeCount += 1
+        submissions.push({
+          homeworkId: id,
+          studentId,
+          state,
+          completedAt: state === 'pending' ? null : stamp(addDays(today, -1), 18, 0),
+          flagReason: null,
+          importBatch: true,
+        })
+      }
       homework[id] = {
         schoolId: SCHOOL_ID,
         classId,
@@ -277,21 +294,12 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
           ? 'Complete exercises 1–12. Show every simplification step in your notebook and upload a photo if you can.'
           : `Finish the ${subject.toLowerCase()} task in your diary and bring it to the next lesson.`,
         dueAt: stamp(dueDay, 18, 0),
-        imageDataUrl: null,
+        hasImage: false,
+        pendingCount,
+        completeCount,
+        flaggedCount: 0,
         createdAt: stamp(addDays(today, -4), 9, 0),
         importBatch: true,
-      }
-      for (const studentId of byClass[classId]) {
-        const pending = id === 'hw_fractions' && (studentId === 'stu_saad' || studentId === 'stu_ali')
-        const overdue = dueOffset < 0 && studentId.endsWith('2')
-        submissions.push({
-          homeworkId: id,
-          studentId,
-          state: pending || overdue ? 'pending' : 'complete',
-          completedAt: pending || overdue ? null : stamp(addDays(today, -1), 18, 0),
-          flagReason: null,
-          importBatch: true,
-        })
       }
     }
   })
@@ -315,23 +323,26 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
     kudosN += 1
   }
 
+  for (const [id, roster] of Object.entries(byClass)) classes[id].studentCount = roster.length
+  const guardianCount = Object.values(users).filter((user) => user.role === 'parent').length
+
   announcements.ann_trip = {
     schoolId: SCHOOL_ID, scope: 'school', classId: null, authorId: ids.parveen, requiresAck: true,
     title: 'Midterm timetable and hall rules',
     body: 'Midterms for Grades 5–7 start next month. Guardians are asked to acknowledge that they have read the timetable and the calculator rules. This receipt is stored in the diary only. It is not a legal e-sign service.',
-    createdAt: stamp(addDays(today, -1), 8, 30), importBatch: true,
+    createdAt: stamp(addDays(today, -1), 8, 30), signedCount: 0, audienceCount: guardianCount, importBatch: true,
   }
   announcements.ann_sports = {
     schoolId: SCHOOL_ID, scope: 'school', classId: null, authorId: ids.parveen, requiresAck: false,
     title: 'Sports day on the south field',
     body: 'Heats begin at 9:00. Families are welcome. Bring a hat and water. No ticket is required.',
-    createdAt: stamp(addDays(today, -5), 12, 0), importBatch: true,
+    createdAt: stamp(addDays(today, -5), 12, 0), signedCount: 0, audienceCount: guardianCount, importBatch: true,
   }
   announcements.ann_5b = {
     schoolId: SCHOOL_ID, scope: 'class', classId: 'class_5b', authorId: ids.tahira, requiresAck: false,
     title: 'Grade 5-B library returns',
     body: 'Please return or renew borrowed books before the desk closes tomorrow.',
-    createdAt: stamp(addDays(today, -1), 13, 15), importBatch: true,
+    createdAt: stamp(addDays(today, -1), 13, 15), signedCount: 0, audienceCount: byClass.class_5b.length, importBatch: true,
   }
   meetings.meet_saad = {
     schoolId: SCHOOL_ID, classId: 'class_5b', title: 'Mid-term check-in for Saad', studentId: 'stu_saad', parentId: ids.ayesha, teacherId: ids.tahira, scheduledBy: ids.parveen,
@@ -353,7 +364,13 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
   audit.audit_seed = { schoolId: SCHOOL_ID, actorId: ids.imran, action: 'demo.seed', detail: 'Fictional Oakridge roster loaded. No external messages were sent.', createdAt: stamp(today, 7, 0) }
 
   return {
-    school: { name: 'Oakridge Academy', academicYear: '2026–27', term: 'Term 2', city: 'Lahore' },
+    school: {
+      name: 'Oakridge Academy', academicYear: '2026–27', term: 'Term 2', city: 'Lahore',
+      studentCount: Object.keys(students).length,
+      guardianCount,
+      peopleCount: Object.keys(users).length,
+      inactiveCount: 0,
+    },
     users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings, notifications, audit, today,
   }
 }

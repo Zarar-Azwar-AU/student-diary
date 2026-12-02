@@ -1,7 +1,6 @@
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { doc, onSnapshot } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { auth, db } from './firebase'
+import { auth } from './firebaseAuth'
 import type { UserProfile } from './types'
 
 interface SessionValue {
@@ -32,6 +31,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let unsubProfile = () => {}
+    let closed = false
     const unsub = onAuthStateChanged(auth, (next) => {
       unsubProfile()
       setUser(next)
@@ -41,15 +41,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return
       }
       setLoading(true)
-      unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
-        setProfile(snap.exists() ? (snap.data() as UserProfile) : null)
-        setLoading(false)
-      }, () => {
-        setProfile(null)
-        setLoading(false)
+      void Promise.all([import('./firebase'), import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
+        if (closed) return
+        unsubProfile()
+        unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
+          setProfile(snap.exists() ? (snap.data() as UserProfile) : null)
+          setLoading(false)
+        }, () => {
+          setProfile(null)
+          setLoading(false)
+        })
       })
     })
     return () => {
+      closed = true
       unsub()
       unsubProfile()
     }

@@ -24,6 +24,10 @@ export interface SchoolDoc {
   academicYear: string
   term: string
   city: string
+  studentCount?: number
+  guardianCount?: number
+  peopleCount?: number
+  inactiveCount?: number
 }
 
 export interface ClassDoc {
@@ -35,6 +39,7 @@ export interface ClassDoc {
   room: string
   leadTeacherId: string
   teacherIds: string[]
+  studentCount?: number
 }
 
 export interface StudentDoc {
@@ -79,7 +84,11 @@ export interface HomeworkDoc {
   title: string
   instructions: string
   dueAt: string
-  imageDataUrl: string | null
+  imageDataUrl?: string | null
+  hasImage?: boolean
+  pendingCount?: number
+  completeCount?: number
+  flaggedCount?: number
   createdAt: string
   importBatch?: boolean
 }
@@ -132,6 +141,8 @@ export interface AnnouncementDoc {
   body: string
   requiresAck: boolean
   authorId: string
+  signedCount?: number
+  audienceCount?: number
   createdAt: string
   importBatch?: boolean
 }

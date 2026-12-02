@@ -61,6 +61,10 @@ export function Shell() {
   const unread = school.notifications.filter((item) => !item.readAt && item.priority !== 'fyi')
 
   useEffect(() => {
+    if (palette) school.ensureStudents()
+  }, [palette, school.ensureStudents])
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setPalette(false)
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -161,9 +165,9 @@ export function Shell() {
           </div>
         ) : null}
         <main id="main" className="px-4 py-5 pb-28 md:px-8">
-          {school.loading ? <p className="text-[var(--muted)]">Loading today’s diary…</p> : null}
+          {school.loading ? <p className="mb-3 text-sm text-[var(--muted)]">Loading today’s diary…</p> : null}
           {school.error ? <p className="rounded-xl bg-[var(--danger-bg)] p-3 text-[var(--danger)]" role="alert">{school.error}</p> : null}
-          {!school.loading && !school.error ? <Outlet /> : null}
+          <Outlet />
         </main>
       </div>
       <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-[var(--border)] bg-[var(--surface)] px-1 py-1 md:hidden" aria-label="Mobile">

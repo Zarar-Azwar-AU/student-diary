@@ -1,11 +1,19 @@
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMemo, useState } from 'react'
 import { Badge, Card, CountUp, Ring, statusTone } from '../components/ui'
 import { dueChip, greeting, subjectColor } from '../lib/format'
 import { useSchool } from '../lib/school'
 import { useSession } from '../lib/session'
 import type { AttendanceStatus } from '../lib/types'
+
+const TrendChart = lazy(() => import('./Charts').then((mod) => ({ default: mod.TrendChart })))
+const Sparkline = lazy(() => import('./Charts').then((mod) => ({ default: mod.Sparkline })))
+
+function countsOf(item: { pendingCount?: number; completeCount?: number; flaggedCount?: number }) {
+  const complete = item.completeCount ?? 0
+  const total = complete + (item.pendingCount ?? 0) + (item.flaggedCount ?? 0)
+  return { complete, total }
+}
 
 function tally(marks: Record<string, { status: string }> = {}) {
   const counts = { present: 0, late: 0, absent: 0, excused: 0 }
@@ -43,18 +51,23 @@ function Principal() {
     return { present: sum.present + item.present, late: sum.late + item.late, absent: sum.absent + item.absent, excused: sum.excused + item.excused }
   }, { present: 0, late: 0, absent: 0, excused: 0 })
   const totalToday = todayCounts.present + todayCounts.late + todayCounts.absent + todayCounts.excused
-  const complete = school.submissions.filter((row) => row.state === 'complete').length
+  const homeworkTotals = school.homework.reduce((sum, item) => {
+    const counts = countsOf(item)
+    return { complete: sum.complete + counts.complete, total: sum.total + counts.total }
+  }, { complete: 0, total: 0 })
+  const complete = homeworkTotals.complete
   const pendingMeetings = school.meetings.filter((row) => row.response === 'pending').length
+  const enrolled = school.stats.students || school.classes.reduce((sum, room) => sum + (room.studentCount ?? 0), 0) || school.students.length
   const heatDays = days.slice(-8)
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <section className="rounded-3xl p-6 text-white" style={{ background: 'var(--hero)' }}>
         <p className="text-blue-100">{greeting(profile?.displayName ?? '')} · Term 2 · Lahore</p>
         <h1 className="mt-1 text-3xl font-bold">School pulse</h1>
         <div className="mt-5 grid gap-3 md:grid-cols-4">
-          <Kpi label="Enrolled" value={school.students.length} hint={`Across ${school.classes.length} classes`} light />
+          <Kpi label="Enrolled" value={enrolled} hint={`Across ${school.classes.length} classes`} light />
           <Kpi label="Today’s attendance" value={totalToday ? Math.round((todayCounts.present / totalToday) * 100) : 0} suffix="%" hint={`${todayCounts.absent} absent · ${todayCounts.late} late`} spark={trend} light />
-          <Kpi label="Homework done" value={school.submissions.length ? Math.round((complete / school.submissions.length) * 100) : 0} suffix="%" hint={`${complete} of ${school.submissions.length}`} light />
+          <Kpi label="Homework done" value={homeworkTotals.total ? Math.round((complete / homeworkTotals.total) * 100) : 0} suffix="%" hint={`${complete} of ${homeworkTotals.total}`} light />
           <Kpi label="Meetings waiting" value={pendingMeetings} hint="Parent replies still open" light />
         </div>
       </section>
@@ -62,15 +75,9 @@ function Principal() {
         <Card className="lg:col-span-2">
           <h2 className="mb-2 font-semibold text-[var(--navy)]">Attendance trend</h2>
           <div className="h-56 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trend}>
-                <CartesianGrid stroke="var(--border)" vertical={false} />
-                <XAxis dataKey="day" tick={{ fontSize: 12, fill: 'var(--muted)' }} />
-                <YAxis domain={[60, 100]} tick={{ fontSize: 12, fill: 'var(--muted)' }} unit="%" width={40} />
-                <Line type="monotone" dataKey="v" name="Present" stroke="#2563EB" strokeWidth={3} dot={false} />
-                <Tooltip />
-              </LineChart>
-            </ResponsiveContainer>
+            <Suspense fallback={<div className="h-full animate-pulse rounded-xl bg-[var(--surface-2)]" />}>
+              <TrendChart data={trend} />
+            </Suspense>
           </div>
         </Card>
         <Card className="flex flex-col items-center">
@@ -109,10 +116,8 @@ function Principal() {
         <Card>
           <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">Circulars</h2><Link to="/circulars" className="text-sm font-semibold">Open</Link></div>
           {school.announcements.map((item) => {
-            const signed = school.reads.filter((read) => read.announcementId === item.id && read.signedAt).length
-            const parents = (item.scope === 'class'
-              ? school.users.filter((user) => user.role === 'parent' && user.childClassIds.includes(item.classId ?? ''))
-              : school.users.filter((user) => user.role === 'parent')).length || 1
+            const signed = item.signedCount ?? school.reads.filter((read) => read.announcementId === item.id && read.signedAt).length
+            const parents = item.audienceCount || school.stats.guardians || 1
             return <div key={item.id} className="py-2"><p className="font-semibold">{item.title}</p><div className="mt-1 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--teal)]" style={{ width: `${Math.min(100, (signed / parents) * 100)}%` }} /></div><p className="text-xs text-[var(--muted)]">{signed} / {parents} guardians acknowledged</p></div>
           })}
         </Card>
@@ -127,7 +132,7 @@ function Kpi({ label, value, suffix = '', hint, spark, light }: { label: string;
       <p className={`text-sm ${light ? 'text-blue-100' : 'text-[var(--muted)]'}`}>{label}</p>
       <p className="text-4xl font-bold tabular-nums"><CountUp value={value} />{suffix}</p>
       <p className={`text-sm ${light ? 'text-blue-100' : 'text-[var(--muted)]'}`}>{hint}</p>
-      {spark ? <div className="mt-2 h-10 w-full min-w-0"><ResponsiveContainer width="100%" height="100%"><LineChart data={spark}><Line dataKey="v" stroke="#fff" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer></div> : null}
+      {spark ? <div className="mt-2 h-10 w-full min-w-0"><Suspense fallback={null}><Sparkline data={spark} /></Suspense></div> : null}
     </div>
   )
 }
@@ -141,7 +146,7 @@ function TeacherHome() {
   const today = school.attendance.find((row) => row.classId === classId && row.date === school.today)
   const questions = school.notifications.filter((item) => !item.readAt && item.title.startsWith('Question from'))
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <div>
         <p className="text-sm font-semibold text-[var(--primary)]">{room?.name ?? 'Your class'} · Room {room?.room}</p>
         <h1 className="text-3xl font-bold text-[var(--navy)]">{greeting(profile?.displayName ?? '')}</h1>
@@ -168,8 +173,9 @@ function TeacherHome() {
       </Card>
       <div className="grid gap-3">
         {school.homework.map((item) => {
-          const rows = school.submissions.filter((row) => row.homeworkId === item.id)
-          const done = rows.filter((row) => row.state === 'complete').length
+          const counts = countsOf(item)
+          const done = counts.complete
+          const total = counts.total || roster.length
           return (
             <Card key={item.id}>
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -179,8 +185,8 @@ function TeacherHome() {
                 </div>
                 <Badge tone={dueChip(item.dueAt).tone}>{dueChip(item.dueAt).text}</Badge>
               </div>
-              <div className="mt-3 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${rows.length ? (done / rows.length) * 100 : 0}%` }} /></div>
-              <p className="mt-1 text-sm text-[var(--muted)]">{done}/{rows.length || roster.length} done</p>
+              <div className="mt-3 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${total ? (done / total) * 100 : 0}%` }} /></div>
+              <p className="mt-1 text-sm text-[var(--muted)]">{done}/{total} done</p>
               <Link to={`/homework/${item.id}`} className="mt-2 inline-block text-sm font-semibold">Open</Link>
             </Card>
           )
@@ -200,7 +206,7 @@ function StudentHome() {
   const mine = school.submissions.filter((row) => row.studentId === profile?.studentId)
   const stars = school.kudos.filter((row) => row.studentId === profile?.studentId)
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <section className="rounded-3xl p-6 text-white" style={{ background: 'var(--hero)' }}>
         <h1 className="text-3xl font-bold">{greeting(profile?.displayName ?? '')}</h1>
         <p className="text-blue-100">{stars.length} kudos stars · private questions stay with your teacher</p>
@@ -243,7 +249,7 @@ function ParentHome() {
     ].sort((a, b) => b.at.localeCompare(a.at))
   }, [child, homework, school.notes, school.kudos])
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <h1 className="text-3xl font-bold text-[var(--navy)]">{greeting(profile?.displayName ?? '')}</h1>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Choose a child">
         {school.students.map((student) => (
@@ -278,18 +284,20 @@ function ParentHome() {
 
 function AdminHome() {
   const school = useSchool()
-  const parents = school.users.filter((user) => user.role === 'parent').length
-  const pending = school.users.filter((user) => user.active === false).length
+  const parents = school.stats.guardians
+  const pending = school.stats.inactive
+  const people = school.stats.people
+  const students = school.stats.students
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <section className="rounded-3xl p-6 text-white" style={{ background: 'var(--hero)' }}>
         <h1 className="text-3xl font-bold">IT console</h1>
         <p className="text-blue-100">Import the school from Excel. Attendance and progress notes stay with teachers.</p>
         <div className="mt-4 grid gap-3 md:grid-cols-4">
-          <Kpi label="People" value={school.users.length} hint={`${school.students.length} students · ${parents} parents`} light />
+          <Kpi label="People" value={people} hint={`${students} students · ${parents} parents`} light />
           <Kpi label="Classes" value={school.classes.length} hint="Homeroom sections" light />
           <Kpi label="Inactive" value={pending} hint="Accounts waiting" light />
-          <Kpi label="Students" value={school.students.length} hint="Fictional roster" light />
+          <Kpi label="Students" value={students} hint="Fictional roster" light />
         </div>
       </section>
       <Card>
