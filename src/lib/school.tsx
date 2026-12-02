@@ -2,7 +2,7 @@ import { collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, st
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { db } from './firebase'
-import { subscribePrime, type PrimeSnapshot } from './prime'
+import { noteSdkDelivered, subscribePrime, waitForPrime, type PrimeSnapshot } from './prime'
 import { diaryDay } from '../seed/bundle'
 import { useSession } from './session'
 import type {
@@ -296,10 +296,9 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       if (!snap || snap.uid !== uid) return
       const patch = paintPrime(snap, today)
       if (!patch) return
-      setData((current) => painted.current ? current : { ...current, ...patch })
+      setData((current) => ({ ...current, ...patch }))
       painted.current = true
       setLoading(false)
-      setRefreshing(true)
     })
   }, [uid, profile, today])
 
@@ -328,10 +327,22 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     const listLimit = wide ? 40 : 8
     const cutoff = daysBefore(today, path.startsWith('/attendance') ? 21 : 16)
     if (!painted.current) setLoading(true)
-    setRefreshing(true)
+    if (painted.current) setRefreshing(true)
     setError('')
 
     const run = async () => {
+      const todayOnly = (path === '/today' || path === '/timeline') && !wantStudents
+      const primed = await waitForPrime()
+      if (cancel) return
+      if (primed === 'ready' && todayOnly) {
+        painted.current = true
+        setLoading(false)
+        setRefreshing(false)
+        return
+      }
+      noteSdkDelivered()
+      if (!painted.current) setLoading(true)
+      setRefreshing(painted.current)
       const partial: Partial<SchoolData> = {}
       const jobs: Promise<void>[] = []
 

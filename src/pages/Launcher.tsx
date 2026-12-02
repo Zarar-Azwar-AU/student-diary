@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { ShellSkeleton } from '../components/Shell'
 import { Avatar } from '../components/ui'
 import { useSession } from '../lib/session'
 import { DEMO_PASSWORD, PERSONAS } from '../lib/types'
@@ -22,7 +23,9 @@ export function Launcher() {
     }
   }
 
-  if (session.user && !session.profile && !session.loading) {
+  if (session.user && !session.profile && !session.profileMissing) return <ShellSkeleton />
+
+  if (session.profileMissing && session.user && !session.profile) {
     return (
       <main className="grid min-h-screen place-items-center bg-[var(--bg)] px-6 text-[var(--text)]">
         <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--shadow)]">

@@ -9,9 +9,10 @@ const Diary = lazy(() => import('./Diary').then((mod) => ({ default: mod.Diary }
 export function App() {
   const session = useSession()
   const signedIn = Boolean(session.profile && session.uid)
+  const waiting = !session.profileMissing && (session.loading || Boolean(session.user && !session.profile))
   return (
     <Routes>
-      <Route path="/" element={signedIn ? <Navigate to="/today" replace /> : <Launcher />} />
+      <Route path="/" element={signedIn ? <Navigate to="/today" replace /> : waiting ? <ShellSkeleton /> : <Launcher />} />
       <Route path="*" element={
         <Suspense fallback={<ShellSkeleton />}>
           <Diary />

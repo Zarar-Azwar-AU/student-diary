@@ -26,7 +26,7 @@ function Guard() {
   const known = KNOWN.some((path) => location.pathname === path || location.pathname.startsWith('/homework/'))
   if (!known) return <NotFound />
   if (!session.profile || !session.uid) {
-    if (session.loading || session.user) return <ShellSkeleton />
+    if (!session.profileMissing && (session.loading || session.user)) return <ShellSkeleton />
     return <Navigate to="/" replace />
   }
   return <SchoolProvider><Shell /></SchoolProvider>

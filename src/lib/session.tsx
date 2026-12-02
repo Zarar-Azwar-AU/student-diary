@@ -1,15 +1,16 @@
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { auth } from './firebaseAuth'
-import { subscribePrime } from './prime'
+import { subscribePrime, waitForPrime } from './prime'
 import { clearDiaryCache, readCachedProfile, writeCachedProfile } from './snapshot'
-import type { UserProfile } from './types'
+import { PERSONAS, type UserProfile } from './types'
 
 interface SessionValue {
   user: User | null
   profile: UserProfile | null
   uid: string | null
   loading: boolean
+  profileMissing: boolean
   error: string
   theme: 'light' | 'dark'
   setTheme: (theme: 'light' | 'dark') => void
@@ -26,6 +27,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(cached?.profile ?? null)
   const [cachedUid, setCachedUid] = useState<string | null>(cached?.uid ?? null)
   const [loading, setLoading] = useState(!cached)
+  const [profileMissing, setProfileMissing] = useState(false)
   const [error, setError] = useState('')
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => (localStorage.getItem('diary-theme') === 'dark' ? 'dark' : 'light'))
 
@@ -38,8 +40,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!snap) return
     setProfile(snap.profile)
     setCachedUid(snap.uid)
+    setProfileMissing(false)
     setLoading(false)
   }), [])
+
+  useEffect(() => {
+    const email = sessionStorage.getItem('diary-switch')
+    if (!email) return
+    const persona = PERSONAS.find((item) => item.email === email)
+    if (!persona) {
+      sessionStorage.removeItem('diary-switch')
+      return
+    }
+    const unsub = onAuthStateChanged(auth, (next) => {
+      if (next) return
+      sessionStorage.removeItem('diary-switch')
+      unsub()
+      void signInWithEmailAndPassword(auth, persona.email, persona.password)
+    })
+    return () => unsub()
+  }, [])
 
   useEffect(() => {
     let unsubProfile = () => {}
@@ -50,6 +70,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!next) {
         setProfile(null)
         setCachedUid(null)
+        setProfileMissing(false)
         setLoading(false)
         return
       }
@@ -58,21 +79,45 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (known?.uid === next.uid) {
         setProfile(known.profile)
         setCachedUid(next.uid)
+        setProfileMissing(false)
         setLoading(false)
+      } else {
+        setProfileMissing(false)
+        setLoading(true)
       }
-      void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
+      const uid = next.uid
+      void waitForPrime().then((result) => {
         if (closed) return
-        unsubProfile()
-        unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
-          performance.mark('diary:profile')
-          const nextProfile = snap.exists() ? (snap.data() as UserProfile) : null
-          if (nextProfile) {
-            setProfile(nextProfile)
-            writeCachedProfile(next.uid, nextProfile)
-            setCachedUid(next.uid)
-          }
+        if (result === 'missing') {
+          setProfile(null)
+          setProfileMissing(true)
           setLoading(false)
-        }, () => setLoading(false))
+          return
+        }
+        if (result === 'ready') {
+          setLoading(false)
+          return
+        }
+        void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
+          if (closed) return
+          unsubProfile()
+          unsubProfile = onSnapshot(doc(db, 'users', uid), (snap) => {
+            performance.mark('diary:profile')
+            if (snap.metadata.fromCache && !snap.exists()) return
+            if (!snap.exists()) {
+              setProfile(null)
+              setProfileMissing(true)
+              setLoading(false)
+              return
+            }
+            const nextProfile = snap.data() as UserProfile
+            setProfile(nextProfile)
+            writeCachedProfile(uid, nextProfile)
+            setCachedUid(uid)
+            setProfileMissing(false)
+            setLoading(false)
+          }, () => setLoading(false))
+        })
       })
     })
     return () => {
@@ -87,6 +132,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     profile,
     uid: user?.uid ?? cachedUid,
     loading,
+    profileMissing,
     error,
     theme,
     setTheme: setThemeState,
@@ -104,14 +150,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setCachedUid(null)
       setProfile(null)
       await signOut(auth)
-      try {
-        const { recycleFirestore } = await import('./firebase')
-        await recycleFirestore()
-      } catch {
-        window.location.replace('/')
-      }
+      const { recycleFirestore } = await import('./firebase')
+      await recycleFirestore()
     },
-  }), [user, profile, cachedUid, loading, error, theme])
+  }), [user, profile, cachedUid, loading, profileMissing, error, theme])
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

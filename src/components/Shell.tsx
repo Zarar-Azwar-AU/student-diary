@@ -63,6 +63,20 @@ const NAV = {
   ],
 } as const
 
+function QuietUpdate({ on }: { on: boolean }) {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!on) {
+      setVisible(false)
+      return
+    }
+    const timer = window.setTimeout(() => setVisible(true), 900)
+    return () => window.clearTimeout(timer)
+  }, [on])
+  if (!visible) return null
+  return <p className="px-4 pt-2 text-[11px] font-medium text-[var(--muted)] opacity-60">Updating…</p>
+}
+
 export function ShellSkeleton() {
   return (
     <div className="min-h-screen md:grid md:grid-cols-[256px_minmax(0,1fr)]" data-testid="diary-shell">
@@ -161,7 +175,8 @@ export function Shell() {
             <select id="persona" className="min-h-11 w-[30vw] max-w-[8.5rem] shrink rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2 text-sm md:w-auto md:max-w-[180px]" value={session.profile.email} aria-label="Demo mode, switch persona" onChange={(event) => {
               const persona = PERSONAS.find((item) => item.email === event.target.value)
               if (!persona) return
-              void session.signOutUser().then(() => session.signInEmail(persona.email, persona.password)).then(() => navigate('/today'))
+              sessionStorage.setItem('diary-switch', persona.email)
+              void session.signOutUser()
             }}>
               {PERSONAS.map((persona) => <option key={persona.uid} value={persona.email}>{persona.displayName}</option>)}
             </select>
@@ -176,7 +191,7 @@ export function Shell() {
             <Avatar name={session.profile.displayName} color={session.profile.color} />
           </div>
         </header>
-        {school.refreshing ? <p className="px-4 pt-3 text-xs font-semibold text-[var(--muted)]">Updating…</p> : null}
+        <QuietUpdate on={school.refreshing} />
         <div className="px-4 py-2 text-sm font-semibold leading-5" style={{ background: 'var(--banner-bg)', color: 'var(--banner-fg)' }}>
           <span className="md:hidden">Demo mode · shared sample data. In-app only.</span>
           <span className="hidden md:inline">Demo mode – simulated access, shared sample data. {SIMULATED}</span>

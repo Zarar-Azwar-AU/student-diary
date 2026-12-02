@@ -22,11 +22,11 @@ export async function recycleFirestore() {
   try {
     await clearIndexedDbPersistence(previous)
   } catch {
-    // The emulator has no IndexedDB cache, and another open tab can hold the lock.
+    // Another tab can hold the persistence lock. The reload below still drops this page.
   }
-  try {
-    db = openFirestore()
-  } catch {
-    if (typeof window !== 'undefined') window.location.replace('/')
+  if (typeof window !== 'undefined') {
+    window.location.replace('/')
+    return
   }
+  db = openFirestore()
 }
