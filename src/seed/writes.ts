@@ -37,5 +37,7 @@ export function bundleWrites(bundle: Bundle): WriteOp[] {
   for (const [id, data] of Object.entries(bundle.meetings)) push(`meetings/${id}`, data, data.scheduledBy)
   for (const [id, data] of Object.entries(bundle.notifications)) push(`notifications/${id}`, data, data.fromUid)
   for (const [id, data] of Object.entries(bundle.audit)) push(`auditLogs/${id}`, data)
+  for (const [id, data] of Object.entries(bundle.familyBrief)) push(`familyBrief/${id}`, data)
+  for (const [id, data] of Object.entries(bundle.diaryCards)) push(`diaryCards/${id}`, data)
   return ops
 }

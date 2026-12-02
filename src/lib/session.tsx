@@ -16,6 +16,7 @@ interface SessionValue {
 }
 
 const SessionContext = createContext<SessionValue | null>(null)
+const firebaseReady = import('./firebase')
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
@@ -41,10 +42,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         return
       }
       setLoading(true)
-      void Promise.all([import('./firebase'), import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
+      performance.mark('diary:auth')
+      void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
         if (closed) return
         unsubProfile()
         unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
+          performance.mark('diary:profile')
           setProfile(snap.exists() ? (snap.data() as UserProfile) : null)
           setLoading(false)
         }, () => {

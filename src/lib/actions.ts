@@ -32,6 +32,10 @@ export async function saveAttendance(input: {
       note: next.note,
       recordedBy: input.actorId,
     })
+    batch.set(doc(db, 'familyBrief', student.id), {
+      schoolId: SCHOOL_ID, studentId: student.id, fullName: student.fullName, classId: input.classId,
+      parentUids: student.parentUids, todayStatus: next.status,
+    }, { merge: true })
     const prev = input.previous[student.id]
     if (next.status !== 'absent' && next.status !== 'late') continue
     if (prev?.status === next.status) continue
@@ -73,6 +77,7 @@ export async function createHomework(input: {
   instructions: string
   dueAt: string
   studentIds: string[]
+  roster?: { id: string; parentUids: string[] }[]
   file?: File | null
 }) {
   const refDoc = doc(collection(db, 'homework'))
@@ -97,6 +102,11 @@ export async function createHomework(input: {
     batch.set(doc(db, 'homework', refDoc.id, 'submissions', studentId), {
       state: 'pending', completedAt: null, flagReason: null,
     })
+    const parents = input.roster?.find((student) => student.id === studentId)?.parentUids ?? []
+    batch.set(doc(db, 'diaryCards', `${refDoc.id}_${studentId}`), {
+      schoolId: SCHOOL_ID, homeworkId: refDoc.id, studentId, classId: input.classId, title: input.title.trim(),
+      subject: input.subject, dueAt: input.dueAt, state: 'pending', hasImage: Boolean(imageDataUrl), parentUids: parents,
+    })
   }
   await batch.commit()
   return refDoc.id
@@ -112,6 +122,9 @@ export async function completeHomework(homeworkId: string, studentId: string) {
   if (typeof current.data()?.pendingCount === 'number') {
     batch.update(homeworkRef, { pendingCount: increment(-1), completeCount: increment(1) })
   }
+  const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
+  const card = await getDoc(cardRef)
+  if (card.exists()) batch.update(cardRef, { state: 'complete', completedAt: new Date().toISOString() })
   await batch.commit()
 }
 
@@ -130,6 +143,8 @@ export async function flagSubmission(homeworkId: string, studentId: string, reas
     else patch.pendingCount = increment(-1)
     batch.update(homeworkRef, patch)
   }
+  const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
+  if ((await getDoc(cardRef)).exists()) batch.update(cardRef, { state: 'flagged' })
   await batch.commit()
 }
 
@@ -187,11 +202,21 @@ export async function createMeeting(data: Record<string, unknown>) {
 }
 
 export async function createNote(data: Record<string, unknown>) {
-  await addDoc(collection(db, 'notes'), { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data })
+  const createdAt = new Date().toISOString()
+  await addDoc(collection(db, 'notes'), { schoolId: SCHOOL_ID, createdAt, ...data })
+  if (typeof data.studentId === 'string' && typeof data.classId === 'string' && typeof data.body === 'string') {
+    await setDoc(doc(db, 'familyBrief', data.studentId), { schoolId: SCHOOL_ID, classId: data.classId, studentId: data.studentId, noteBody: data.body, noteAt: createdAt }, { merge: true })
+  }
 }
 
 export async function createKudos(data: Record<string, unknown>) {
-  await addDoc(collection(db, 'kudos'), { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data })
+  const createdAt = new Date().toISOString()
+  await addDoc(collection(db, 'kudos'), { schoolId: SCHOOL_ID, createdAt, ...data })
+  if (typeof data.studentId === 'string' && typeof data.classId === 'string' && typeof data.note === 'string' && typeof data.category === 'string') {
+    await setDoc(doc(db, 'familyBrief', data.studentId), {
+      schoolId: SCHOOL_ID, classId: data.classId, studentId: data.studentId, kudosLabel: data.note, kudosCategory: data.category, kudosCount: increment(1),
+    }, { merge: true })
+  }
 }
 
 export async function createAnnouncement(data: Record<string, unknown>) {

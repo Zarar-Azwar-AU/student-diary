@@ -40,6 +40,33 @@ export interface Bundle {
   meetings: Record<string, MeetingDoc>
   notifications: Record<string, NoticeDoc>
   audit: Record<string, AuditDoc>
+  familyBrief: Record<string, {
+    schoolId: string
+    studentId: string
+    fullName: string
+    classId: string
+    className: string
+    room: string
+    parentUids: string[]
+    todayStatus: string | null
+    noteBody: string | null
+    noteAt: string | null
+    kudosCount: number
+    kudosCategory: 'Helpful' | 'Creative' | 'Leadership' | 'Kindness' | null
+    kudosLabel: string | null
+  }>
+  diaryCards: Record<string, {
+    schoolId: string
+    homeworkId: string
+    studentId: string
+    classId: string
+    title: string
+    subject: string
+    dueAt: string
+    state: 'pending' | 'complete' | 'flagged'
+    hasImage: boolean
+    parentUids: string[]
+  }>
   today: string
 }
 
@@ -363,6 +390,70 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
 
   audit.audit_seed = { schoolId: SCHOOL_ID, actorId: ids.imran, action: 'demo.seed', detail: 'Fictional Oakridge roster loaded. No external messages were sent.', createdAt: stamp(today, 7, 0) }
 
+  const familyBrief: Record<string, {
+    schoolId: string
+    studentId: string
+    fullName: string
+    classId: string
+    className: string
+    room: string
+    parentUids: string[]
+    todayStatus: string | null
+    noteBody: string | null
+    noteAt: string | null
+    kudosCount: number
+    kudosCategory: 'Helpful' | 'Creative' | 'Leadership' | 'Kindness' | null
+    kudosLabel: string | null
+  }> = {}
+  const diaryCards: Record<string, {
+    schoolId: string
+    homeworkId: string
+    studentId: string
+    classId: string
+    title: string
+    subject: string
+    dueAt: string
+    state: 'pending' | 'complete' | 'flagged'
+    hasImage: boolean
+    parentUids: string[]
+  }> = {}
+  for (const [studentId, student] of Object.entries(students)) {
+    const room = classes[student.classId]
+    const note = Object.values(notes).find((item) => item.studentId === studentId)
+    const stars = Object.values(kudos).filter((item) => item.studentId === studentId)
+    familyBrief[studentId] = {
+      schoolId: SCHOOL_ID,
+      studentId,
+      fullName: student.fullName,
+      classId: student.classId,
+      className: room?.name ?? student.classId,
+      room: room?.room ?? '',
+      parentUids: student.parentUids,
+      todayStatus: markDocs[`${today}_${studentId}`]?.status ?? null,
+      noteBody: note?.body ?? null,
+      noteAt: note?.createdAt ?? null,
+      kudosCount: stars.length,
+      kudosCategory: stars[0]?.category ?? null,
+      kudosLabel: stars[0]?.note ?? null,
+    }
+  }
+  for (const submission of submissions) {
+    const item = homework[submission.homeworkId]
+    if (!item) continue
+    diaryCards[`${submission.homeworkId}_${submission.studentId}`] = {
+      schoolId: SCHOOL_ID,
+      homeworkId: submission.homeworkId,
+      studentId: submission.studentId,
+      classId: item.classId,
+      title: item.title,
+      subject: item.subject,
+      dueAt: item.dueAt,
+      state: submission.state,
+      hasImage: Boolean(item.hasImage),
+      parentUids: students[submission.studentId]?.parentUids ?? [],
+    }
+  }
+
   return {
     school: {
       name: 'Oakridge Academy', academicYear: '2026–27', term: 'Term 2', city: 'Lahore',
@@ -371,7 +462,7 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
       peopleCount: Object.keys(users).length,
       inactiveCount: 0,
     },
-    users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings, notifications, audit, today,
+    users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings,     notifications, audit, familyBrief, diaryCards, today,
   }
 }
 

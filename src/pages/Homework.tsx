@@ -73,9 +73,10 @@ function Composer() {
       <form className="mt-3 grid gap-3" onSubmit={(event) => {
         event.preventDefault()
         if (form.title.trim().length < 3 || form.instructions.trim().length < 10 || !form.dueAt) { setError('Add a title, instructions, and a due time.'); return }
-        const students = school.students.filter((student) => student.classId === form.classId).map((student) => student.id)
+        const roster = school.students.filter((student) => student.classId === form.classId)
+        const students = roster.map((student) => student.id)
         setPosting(true)
-        void createHomework({ ...form, teacherId: uid ?? '', dueAt: new Date(form.dueAt).toISOString(), studentIds: students, file })
+        void createHomework({ ...form, teacherId: uid ?? '', dueAt: new Date(form.dueAt).toISOString(), studentIds: students, roster: roster.map((student) => ({ id: student.id, parentUids: student.parentUids })), file })
           .then((id) => {
             const dueAt = new Date(form.dueAt).toISOString()
             school.insertHomework({

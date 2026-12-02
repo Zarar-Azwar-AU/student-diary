@@ -237,6 +237,25 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /familyBrief/{studentId} {
+      allow get: if isAdmin() || isPrincipal() || ownStudent(studentId) || (isParent() && request.auth.uid in resource.data.parentUids) || teaches(resource.data.classId);
+      allow list: if isParent() && request.auth.uid in resource.data.parentUids;
+      allow create, update: if isAdmin() || teaches(request.resource.data.classId);
+      allow delete: if isAdmin();
+    }
+
+    match /diaryCards/{id} {
+      allow read: if isAdmin() || isPrincipal() || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId) || teaches(resource.data.classId);
+      allow create: if isAdmin() || teaches(request.resource.data.classId);
+      allow update: if isAdmin() || teaches(resource.data.classId) || (
+        ownStudent(resource.data.studentId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state', 'completedAt'])
+        && request.resource.data.state == 'complete'
+        && getAfter(/databases/$(database)/documents/homework/$(resource.data.homeworkId)/submissions/$(resource.data.studentId)).data.state == 'complete'
+      );
+      allow delete: if isAdmin();
+    }
+
     match /marks/{id} {
       allow read: if isAdmin() || isPrincipal() || teaches(resource.data.classId) || ownStudent(resource.data.studentId) || parentOf(resource.data.studentId);
       allow create, update: if teaches(request.resource.data.classId);
@@ -255,10 +274,17 @@ service cloud.firestore {
         function hw() {
           return get(/databases/$(database)/documents/homework/$(id)).data;
         }
+        function hwAfter() {
+          return getAfter(/databases/$(database)/documents/homework/$(id)).data;
+        }
         allow read: if hasProfile() && (
           isAdmin() || isPrincipal() || teaches(hw().classId) || inMyClass(hw().classId) || parentOfClass(hw().classId)
         );
-        allow create, update: if imageOk() && teaches(hw().classId) && request.auth.uid == hw().teacherId;
+        allow create: if imageOk()
+          && existsAfter(/databases/$(database)/documents/homework/$(id))
+          && teaches(hwAfter().classId)
+          && request.auth.uid == hwAfter().teacherId;
+        allow update: if imageOk() && teaches(hw().classId) && request.auth.uid == hw().teacherId;
         allow delete: if isAdmin() || teaches(hw().classId);
       }
 

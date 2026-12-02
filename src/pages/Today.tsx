@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge, Card, CountUp, Ring, statusTone } from '../components/ui'
 import { dueChip, greeting, subjectColor } from '../lib/format'
@@ -59,6 +59,11 @@ function Principal() {
   const pendingMeetings = school.meetings.filter((row) => row.response === 'pending').length
   const enrolled = school.stats.students || school.classes.reduce((sum, room) => sum + (room.studentCount ?? 0), 0) || school.students.length
   const heatDays = days.slice(-8)
+  const [showCharts, setShowCharts] = useState(false)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setShowCharts(true))
+    return () => cancelAnimationFrame(frame)
+  }, [])
   return (
     <div className="space-y-5" data-testid={school.loading ? undefined : 'diary-ready'}>
       <section className="rounded-3xl p-6 text-white" style={{ background: 'var(--hero)' }}>
@@ -66,7 +71,7 @@ function Principal() {
         <h1 className="mt-1 text-3xl font-bold">School pulse</h1>
         <div className="mt-5 grid gap-3 md:grid-cols-4">
           <Kpi label="Enrolled" value={enrolled} hint={`Across ${school.classes.length} classes`} light />
-          <Kpi label="Today’s attendance" value={totalToday ? Math.round((todayCounts.present / totalToday) * 100) : 0} suffix="%" hint={`${todayCounts.absent} absent · ${todayCounts.late} late`} spark={trend} light />
+          <Kpi label="Today’s attendance" value={totalToday ? Math.round((todayCounts.present / totalToday) * 100) : 0} suffix="%" hint={`${todayCounts.absent} absent · ${todayCounts.late} late`} spark={showCharts ? trend : undefined} light />
           <Kpi label="Homework done" value={homeworkTotals.total ? Math.round((complete / homeworkTotals.total) * 100) : 0} suffix="%" hint={`${complete} of ${homeworkTotals.total}`} light />
           <Kpi label="Meetings waiting" value={pendingMeetings} hint="Parent replies still open" light />
         </div>
@@ -75,9 +80,11 @@ function Principal() {
         <Card className="lg:col-span-2">
           <h2 className="mb-2 font-semibold text-[var(--navy)]">Attendance trend</h2>
           <div className="h-56 w-full min-w-0">
-            <Suspense fallback={<div className="h-full animate-pulse rounded-xl bg-[var(--surface-2)]" />}>
-              <TrendChart data={trend} />
-            </Suspense>
+            {showCharts ? (
+              <Suspense fallback={<div className="h-full animate-pulse rounded-xl bg-[var(--surface-2)]" />}>
+                <TrendChart data={trend} />
+              </Suspense>
+            ) : <div className="h-full rounded-xl bg-[var(--surface-2)]" />}
           </div>
         </Card>
         <Card className="flex flex-col items-center">

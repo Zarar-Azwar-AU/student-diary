@@ -305,4 +305,27 @@ describe('privacy boundaries from the live report', () => {
     await assertSucceeds(batch.commit())
     await assertFails(updateDoc(doc(saad, 'homework/hw1'), { pendingCount: 0, completeCount: 9 }))
   })
+
+  it('lets a teacher create homework, its photo, and submissions in one batch', async () => {
+    const tahira = env.authenticatedContext('teacher_tahira').firestore()
+    const photo = `data:image/png;base64,${'B'.repeat(40)}`
+    const batch = writeBatch(tahira)
+    batch.set(doc(tahira, 'homework/hw_photo'), {
+      schoolId: 'oakridge', classId: 'class_5b', teacherId: 'teacher_tahira', subject: 'Mathematics', title: 'Photo task',
+      instructions: 'Upload the notebook page after you finish.', dueAt: '2026-12-04T00:00:00.000Z', hasImage: true,
+      pendingCount: 1, completeCount: 0, flaggedCount: 0, createdAt: '2026-12-02T00:00:00.000Z',
+    })
+    batch.set(doc(tahira, 'homework/hw_photo/media/main'), { imageDataUrl: photo })
+    batch.set(doc(tahira, 'homework/hw_photo/submissions/stu_saad'), { state: 'pending', completedAt: null, flagReason: null })
+    await assertSucceeds(batch.commit())
+    const stranger = env.authenticatedContext('teacher_omar').firestore()
+    const denied = writeBatch(stranger)
+    denied.set(doc(stranger, 'homework/hw_other'), {
+      schoolId: 'oakridge', classId: 'class_5b', teacherId: 'teacher_omar', subject: 'Mathematics', title: 'Wrong class',
+      instructions: 'This class is not yours to post.', dueAt: '2026-12-04T00:00:00.000Z', hasImage: true,
+      pendingCount: 0, completeCount: 0, flaggedCount: 0, createdAt: '2026-12-02T00:00:00.000Z',
+    })
+    denied.set(doc(stranger, 'homework/hw_other/media/main'), { imageDataUrl: photo })
+    await assertFails(denied.commit())
+  })
 })
