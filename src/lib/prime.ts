@@ -1,6 +1,7 @@
 import { onAuthStateChanged, type User } from 'firebase/auth'
 import { auth, useEmulators } from './firebaseAuth'
 import { firebaseConfig } from './firebaseConfig'
+import { fetchDiaryRest, restCoolingDown } from './restGate'
 import { readCachedProfile, writeCachedProfile } from './snapshot'
 import { SCHOOL_ID, type UserProfile } from './types'
 
@@ -91,69 +92,12 @@ function root() {
   return `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents`
 }
 
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function send(token: string, url: string, init: RequestInit, attemptNo = 0): Promise<Response> {
-  if (sdkWon) throw new Error('sdk-delivered')
-  const response = await fetch(url, {
-    ...init,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-  })
-  if (response.status === 429 && attemptNo < 3) {
-    await delay(400 * 2 ** attemptNo)
-    if (sdkWon) throw new Error('sdk-delivered')
-    return send(token, url, init, attemptNo + 1)
-  }
-  return response
-}
-
-async function batchGet(token: string, paths: string[]) {
-  const prefix = `projects/${firebaseConfig.projectId}/databases/(default)/documents`
-  const response = await send(token, `${root()}:batchGet`, {
-    method: 'POST',
-    body: JSON.stringify({ documents: paths.map((path) => `${prefix}/${path}`) }),
-  })
-  if (!response.ok) return { ok: false as const, docs: [] as Record<string, unknown>[], missing: [] as string[] }
-  const body = await response.json() as { found?: RestDocument[]; missing?: string[] } | { found?: RestDocument; missing?: string }[]
-  const rows: { found?: RestDocument; missing?: string }[] = Array.isArray(body)
-    ? body
-    : [
-      ...(body.found ?? []).map((found) => ({ found })),
-      ...(body.missing ?? []).map((missing) => ({ missing })),
-    ]
-  const docs: Record<string, unknown>[] = []
-  const missing: string[] = []
-  for (const row of rows) {
-    if (row.found) {
-      const decoded = decodeDocument(row.found)
-      if (decoded) docs.push(decoded)
-    } else if (typeof row.missing === 'string') missing.push(row.missing)
-  }
-  return { ok: true as const, docs, missing }
-}
-
-async function restQuery(token: string, collectionId: string, field: string, op: 'EQUAL' | 'ARRAY_CONTAINS' | 'IN', value: unknown) {
-  const encoded = op === 'IN'
-    ? { arrayValue: { values: (value as string[]).map((item) => ({ stringValue: item })) } }
-    : { stringValue: String(value) }
-  const response = await send(token, `${root()}:runQuery`, {
-    method: 'POST',
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId }],
-        where: { fieldFilter: { field: { fieldPath: field }, op, value: encoded } },
-        limit: 12,
-      },
-    }),
-  })
-  if (!response.ok) return []
-  const rows = await response.json() as { document?: RestDocument }[]
-  return rows.flatMap((row) => {
-    const decoded = decodeDocument(row.document ?? null)
-    return decoded ? [decoded] : []
-  })
+async function restGet(token: string, path: string) {
+  const result = await fetchDiaryRest(`${root()}/${path}`, token)
+  if (result.skipped || result.status === 429) return { limited: true, missing: false, doc: null as Record<string, unknown> | null }
+  if (result.status === 404) return { limited: false, missing: true, doc: null }
+  if (!result.ok || !result.body) return { limited: false, missing: false, doc: null }
+  return { limited: false, missing: false, doc: decodeDocument(result.body as RestDocument) }
 }
 
 function summaryPath(profile: UserProfile) {
@@ -164,85 +108,40 @@ function summaryPath(profile: UserProfile) {
   return null
 }
 
-async function familyReads(token: string, profile: UserProfile, uid: string) {
-  if (profile.role === 'student' && profile.studentId) {
-    const cards = await restQuery(token, 'diaryCards', 'studentId', 'EQUAL', profile.studentId)
-    return { briefs: [] as Record<string, unknown>[], cards }
-  }
-  if (profile.role === 'parent' && profile.childIds.length) {
-    const [briefs, cards] = await Promise.all([
-      restQuery(token, 'familyBrief', 'parentUids', 'ARRAY_CONTAINS', uid),
-      restQuery(token, 'diaryCards', 'studentId', 'IN', profile.childIds.slice(0, 10)),
-    ])
-    return { briefs, cards }
-  }
-  return { briefs: [] as Record<string, unknown>[], cards: [] as Record<string, unknown>[] }
-}
-
-function docFor(docs: Record<string, unknown>[], path: string) {
-  return docs.find((item) => String(item.path ?? '').endsWith(`/${path}`)) ?? null
-}
-
-function snapshotFrom(profile: UserProfile, docs: Record<string, unknown>[], family: { briefs: Record<string, unknown>[]; cards: Record<string, unknown>[] }) {
-  const path = summaryPath(profile)
-  const summary = path && profile.role !== 'student' ? docFor(docs, path) : null
-  const brief = profile.role === 'student' && path ? docFor(docs, path) : null
-  return {
-    summary,
-    briefs: brief ? [brief] : family.briefs,
-    cards: family.cards,
-  }
-}
-
-async function loadFresh(token: string, uid: string, profile: UserProfile): Promise<PrimeResult> {
-  const path = summaryPath(profile)
-  const [batched, family] = await Promise.all([
-    path && profile.role !== 'parent' ? batchGet(token, [path]) : Promise.resolve({ ok: true as const, docs: [] as Record<string, unknown>[], missing: [] as string[] }),
-    profile.role === 'student' || profile.role === 'parent' ? familyReads(token, profile, uid) : Promise.resolve({ briefs: [] as Record<string, unknown>[], cards: [] as Record<string, unknown>[] }),
-  ])
-  performance.mark('diary:today-rest')
-  if (!batched.ok || sdkWon) return 'fallback'
-  const packed = snapshotFrom(profile, batched.docs, family)
-  publish({ uid, profile, ...packed })
-  return 'ready'
-}
-
 async function load(user: User): Promise<PrimeResult> {
-  if (sdkWon) return 'fallback'
+  if (sdkWon || restCoolingDown()) return 'fallback'
   performance.mark('diary:token-start')
   const token = await user.getIdToken()
   performance.mark('diary:token')
-  if (sdkWon) return 'fallback'
+  if (sdkWon || restCoolingDown()) return 'fallback'
   const cached = readCachedProfile()
   const known = cached?.uid === user.uid ? cached.profile : null
-  if (!known) {
-    const profileBatch = await batchGet(token, [`users/${user.uid}`])
-    performance.mark('diary:profile-rest')
-    if (!profileBatch.ok || sdkWon) return 'fallback'
-    if (profileBatch.missing.some((name) => name.endsWith(`/users/${user.uid}`))) return 'missing'
-    const profileDoc = docFor(profileBatch.docs, `users/${user.uid}`)
-    if (!profileDoc || typeof profileDoc.role !== 'string') return 'fallback'
-    const profile = profileDoc as unknown as UserProfile
-    writeCachedProfile(user.uid, profile)
-    return loadFresh(token, user.uid, profile)
-  }
-  const path = summaryPath(known)
-  const [batched, family] = await Promise.all([
-    batchGet(token, [`users/${user.uid}`, ...(path ? [path] : [])]),
-    known.role === 'student' || known.role === 'parent' ? familyReads(token, known, user.uid) : Promise.resolve({ briefs: [] as Record<string, unknown>[], cards: [] as Record<string, unknown>[] }),
+  const extra = known ? summaryPath(known) : null
+  const [profileResult, summaryResult] = await Promise.all([
+    restGet(token, `users/${user.uid}`),
+    extra ? restGet(token, extra) : Promise.resolve(null),
   ])
-  performance.mark('diary:rest-batch')
   performance.mark('diary:profile-rest')
   performance.mark('diary:today-rest')
-  if (!batched.ok || sdkWon) return 'fallback'
-  if (batched.missing.some((name) => name.endsWith(`/users/${user.uid}`))) return 'missing'
-  const profileDoc = docFor(batched.docs, `users/${user.uid}`)
+  if (sdkWon || profileResult.limited || summaryResult?.limited) return 'fallback'
+  if (profileResult.missing) return 'missing'
+  const profileDoc = profileResult.doc
   if (!profileDoc || typeof profileDoc.role !== 'string') return 'fallback'
   const profile = profileDoc as unknown as UserProfile
   writeCachedProfile(user.uid, profile)
-  if (profile.role !== known.role) return loadFresh(token, user.uid, profile)
-  const packed = snapshotFrom(profile, batched.docs, family)
-  publish({ uid: user.uid, profile, ...packed })
+  let summary = profile.role === known?.role ? summaryResult?.doc ?? null : null
+  if ((!known || profile.role !== known.role) && !restCoolingDown()) {
+    const path = summaryPath(profile)
+    if (path) {
+      const again = await restGet(token, path)
+      if (again.limited || sdkWon) return 'fallback'
+      summary = again.doc
+    }
+  }
+  const briefs = profile.role === 'student' && summary ? [summary] : []
+  if (profile.role === 'student') summary = null
+  if (sdkWon) return 'fallback'
+  publish({ uid: user.uid, profile, summary, briefs, cards: [] })
   return 'ready'
 }
 

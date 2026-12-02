@@ -64,17 +64,8 @@ const NAV = {
 } as const
 
 function QuietUpdate({ on }: { on: boolean }) {
-  const [visible, setVisible] = useState(false)
-  useEffect(() => {
-    if (!on) {
-      setVisible(false)
-      return
-    }
-    const timer = window.setTimeout(() => setVisible(true), 900)
-    return () => window.clearTimeout(timer)
-  }, [on])
-  if (!visible) return null
-  return <p className="px-4 pt-2 text-[11px] font-medium text-[var(--muted)] opacity-60">Updating…</p>
+  if (!on) return null
+  return <div className="h-px bg-[var(--primary)]/30" role="status"><span className="sr-only">Updating</span></div>
 }
 
 export function ShellSkeleton() {

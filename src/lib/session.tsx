@@ -86,38 +86,34 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setLoading(true)
       }
       const uid = next.uid
-      void waitForPrime().then((result) => {
+      let confirmed = false
+      void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
         if (closed) return
-        if (result === 'missing') {
-          setProfile(null)
-          setProfileMissing(true)
-          setLoading(false)
-          return
-        }
-        if (result === 'ready') {
-          setLoading(false)
-          return
-        }
-        void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
-          if (closed) return
-          unsubProfile()
-          unsubProfile = onSnapshot(doc(db, 'users', uid), (snap) => {
-            performance.mark('diary:profile')
-            if (snap.metadata.fromCache && !snap.exists()) return
-            if (!snap.exists()) {
-              setProfile(null)
-              setProfileMissing(true)
-              setLoading(false)
-              return
-            }
-            const nextProfile = snap.data() as UserProfile
-            setProfile(nextProfile)
-            writeCachedProfile(uid, nextProfile)
-            setCachedUid(uid)
-            setProfileMissing(false)
+        unsubProfile()
+        unsubProfile = onSnapshot(doc(db, 'users', uid), (snap) => {
+          performance.mark('diary:profile')
+          if (snap.metadata.fromCache && !snap.exists()) return
+          if (!snap.exists()) {
+            if (confirmed) return
+            setProfile(null)
+            setProfileMissing(true)
             setLoading(false)
-          }, () => setLoading(false))
-        })
+            return
+          }
+          confirmed = true
+          const nextProfile = snap.data() as UserProfile
+          setProfile(nextProfile)
+          writeCachedProfile(uid, nextProfile)
+          setCachedUid(uid)
+          setProfileMissing(false)
+          setLoading(false)
+        }, () => setLoading(false))
+      })
+      void waitForPrime().then((result) => {
+        if (closed || confirmed || result !== 'missing') return
+        setProfile(null)
+        setProfileMissing(true)
+        setLoading(false)
       })
     })
     return () => {

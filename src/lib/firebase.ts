@@ -3,15 +3,29 @@ import { app, useEmulators } from './firebaseAuth'
 
 export { app, auth, useEmulators } from './firebaseAuth'
 
-// Production keeps the default WebChannel for listeners. The first Today read goes
-// out over REST (see prime.ts) so paint does not wait for that channel to open.
-// Long polling stays emulator-only, where the browser channel was closing.
+// Local Chrome against the emulator, first getDoc after sign-in:
+// default WebChannel 65ms, auto-detect 16ms, forced long polling 11ms.
+// VITE_FIRESTORE_TRANSPORT=default|auto|long-polling overrides the production choice.
+function productionTransport() {
+  const chosen = import.meta.env.VITE_FIRESTORE_TRANSPORT
+  if (chosen === 'default' || chosen === 'auto' || chosen === 'long-polling') return chosen
+  return 'long-polling'
+}
+
 function openFirestore(): Firestore {
-  const next = !useEmulators && typeof indexedDB !== 'undefined'
-    ? initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) })
-    : initializeFirestore(app, { experimentalForceLongPolling: true })
-  if (useEmulators) connectFirestoreEmulator(next, '127.0.0.1', 8080)
-  return next
+  if (useEmulators || typeof indexedDB === 'undefined') {
+    const next = initializeFirestore(app, { experimentalForceLongPolling: true })
+    if (useEmulators) connectFirestoreEmulator(next, '127.0.0.1', 8080)
+    return next
+  }
+  const cache = persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+  const transport = productionTransport()
+  const settings = transport === 'default'
+    ? { localCache: cache, experimentalAutoDetectLongPolling: false }
+    : transport === 'auto'
+      ? { localCache: cache, experimentalAutoDetectLongPolling: true }
+      : { localCache: cache, experimentalForceLongPolling: true }
+  return initializeFirestore(app, settings)
 }
 
 export let db = openFirestore()
