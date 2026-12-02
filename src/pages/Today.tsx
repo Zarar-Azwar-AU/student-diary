@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge, Card, CountUp, Ring, statusTone } from '../components/ui'
 import { dueChip, greeting, subjectColor } from '../lib/format'
@@ -133,7 +133,7 @@ function Principal() {
   )
 }
 
-function Kpi({ label, value, suffix = '', hint, spark, light }: { label: string; value: number; suffix?: string; hint: string; spark?: { day: string; v: number }[]; light?: boolean }) {
+const Kpi = memo(function Kpi({ label, value, suffix = '', hint, spark, light }: { label: string; value: number; suffix?: string; hint: string; spark?: { day: string; v: number }[]; light?: boolean }) {
   return (
     <div className={`rounded-2xl p-4 ${light ? 'bg-white/10' : 'bg-[var(--surface)]'}`}>
       <p className={`text-sm ${light ? 'text-blue-100' : 'text-[var(--muted)]'}`}>{label}</p>
@@ -142,7 +142,7 @@ function Kpi({ label, value, suffix = '', hint, spark, light }: { label: string;
       {spark ? <div className="mt-2 h-10 w-full min-w-0"><Suspense fallback={null}><Sparkline data={spark} /></Suspense></div> : null}
     </div>
   )
-}
+})
 
 function TeacherHome() {
   const school = useSchool()

@@ -56,6 +56,18 @@ export async function saveAttendance(input: {
       notified += 1
     }
   }
+  const roll = { present: 0, late: 0, absent: 0, excused: 0 }
+  for (const mark of Object.values(input.marks)) {
+    if (mark.status in roll) roll[mark.status] += 1
+  }
+  batch.set(doc(db, 'classSummary', input.classId), { schoolId: SCHOOL_ID, classId: input.classId, marked: true }, { merge: true })
+  if ((await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
+    batch.update(doc(db, 'schoolSummary', SCHOOL_ID), {
+      [`classes.${input.classId}.today`]: roll,
+      [`classes.${input.classId}.history.${input.date}`]: roll,
+      updatedAt: new Date().toISOString(),
+    })
+  }
   batch.set(doc(collection(db, 'auditLogs')), {
     schoolId: SCHOOL_ID,
     actorId: input.actorId,
@@ -108,6 +120,14 @@ export async function createHomework(input: {
       subject: input.subject, dueAt: input.dueAt, state: 'pending', hasImage: Boolean(imageDataUrl), parentUids: parents,
     })
   }
+  batch.set(doc(db, 'classSummary', input.classId), {
+    schoolId: SCHOOL_ID,
+    classId: input.classId,
+    homework: { [refDoc.id]: { title: input.title.trim(), subject: input.subject, dueAt: input.dueAt, completeCount: 0, pendingCount: input.studentIds.length, flaggedCount: 0 } },
+  }, { mergeFields: [`homework.${refDoc.id}`, 'schoolId', 'classId'] })
+  if ((await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
+    batch.update(doc(db, 'schoolSummary', SCHOOL_ID), { homeworkTotal: increment(input.studentIds.length), updatedAt: new Date().toISOString() })
+  }
   await batch.commit()
   return refDoc.id
 }
@@ -125,7 +145,32 @@ export async function completeHomework(homeworkId: string, studentId: string) {
   const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
   const card = await getDoc(cardRef)
   if (card.exists()) batch.update(cardRef, { state: 'complete', completedAt: new Date().toISOString() })
-  await batch.commit()
+  const classId = current.data()?.classId
+  if (typeof classId === 'string') {
+    batch.update(doc(db, 'classSummary', classId), {
+      [`homework.${homeworkId}.completeCount`]: increment(1),
+      [`homework.${homeworkId}.pendingCount`]: increment(-1),
+      progressHomeworkId: homeworkId,
+    })
+  }
+  batch.update(doc(db, 'schoolSummary', SCHOOL_ID), {
+    homeworkComplete: increment(1),
+    updatedAt: new Date().toISOString(),
+    lastCompletion: { homeworkId, studentId },
+  })
+  try {
+    await batch.commit()
+  } catch {
+    const fallback = writeBatch(db)
+    fallback.update(doc(db, 'homework', homeworkId, 'submissions', studentId), {
+      state: 'complete', completedAt: new Date().toISOString(),
+    })
+    if (typeof current.data()?.pendingCount === 'number') {
+      fallback.update(homeworkRef, { pendingCount: increment(-1), completeCount: increment(1) })
+    }
+    if (card.exists()) fallback.update(cardRef, { state: 'complete', completedAt: new Date().toISOString() })
+    await fallback.commit()
+  }
 }
 
 export async function flagSubmission(homeworkId: string, studentId: string, reason: string) {
@@ -145,6 +190,15 @@ export async function flagSubmission(homeworkId: string, studentId: string, reas
   }
   const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
   if ((await getDoc(cardRef)).exists()) batch.update(cardRef, { state: 'flagged' })
+  const classId = current.data()?.classId
+  if (typeof classId === 'string' && previous && previous !== 'flagged' && (await getDoc(doc(db, 'classSummary', classId))).exists()) {
+    const patch: Record<string, unknown> = { [`homework.${homeworkId}.flaggedCount`]: increment(1) }
+    patch[`homework.${homeworkId}.${previous === 'complete' ? 'completeCount' : 'pendingCount'}`] = increment(-1)
+    batch.update(doc(db, 'classSummary', classId), patch)
+    if (previous === 'complete' && (await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
+      batch.update(doc(db, 'schoolSummary', SCHOOL_ID), { homeworkComplete: increment(-1), updatedAt: new Date().toISOString() })
+    }
+  }
   await batch.commit()
 }
 
@@ -198,7 +252,12 @@ export async function respondMeeting(id: string, response: 'accepted' | 'decline
 }
 
 export async function createMeeting(data: Record<string, unknown>) {
-  await addDoc(collection(db, 'meetings'), { schoolId: SCHOOL_ID, response: 'pending', updatedAt: new Date().toISOString(), ...data })
+  const ref = await addDoc(collection(db, 'meetings'), { schoolId: SCHOOL_ID, response: 'pending', updatedAt: new Date().toISOString(), ...data })
+  await updateDoc(doc(db, 'schoolSummary', SCHOOL_ID), {
+    [`meetings.${ref.id}`]: { id: ref.id, title: String(data.title ?? 'Meeting'), response: 'pending' },
+    pendingMeetings: increment(1),
+    updatedAt: new Date().toISOString(),
+  }).catch(() => undefined)
 }
 
 export async function createNote(data: Record<string, unknown>) {
@@ -206,6 +265,10 @@ export async function createNote(data: Record<string, unknown>) {
   await addDoc(collection(db, 'notes'), { schoolId: SCHOOL_ID, createdAt, ...data })
   if (typeof data.studentId === 'string' && typeof data.classId === 'string' && typeof data.body === 'string') {
     await setDoc(doc(db, 'familyBrief', data.studentId), { schoolId: SCHOOL_ID, classId: data.classId, studentId: data.studentId, noteBody: data.body, noteAt: createdAt }, { merge: true })
+    await setDoc(doc(db, 'classSummary', data.classId), {
+      schoolId: SCHOOL_ID, classId: data.classId,
+      recentNotes: { [data.studentId]: { id: data.studentId, body: data.body, createdAt } },
+    }, { mergeFields: [`recentNotes.${data.studentId}`, 'schoolId', 'classId'] }).catch(() => undefined)
   }
 }
 
@@ -222,6 +285,10 @@ export async function createKudos(data: Record<string, unknown>) {
 export async function createAnnouncement(data: Record<string, unknown>) {
   const ref = doc(collection(db, 'announcements'))
   await setDoc(ref, { schoolId: SCHOOL_ID, signedCount: 0, audienceCount: 0, createdAt: new Date().toISOString(), ...data })
+  await updateDoc(doc(db, 'schoolSummary', SCHOOL_ID), {
+    [`announcements.${ref.id}`]: { id: ref.id, title: String(data.title ?? 'Circular'), signedCount: 0, audienceCount: 0 },
+    updatedAt: new Date().toISOString(),
+  }).catch(() => undefined)
   return ref.id
 }
 

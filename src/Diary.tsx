@@ -25,8 +25,8 @@ function Guard() {
   useEffect(() => { void import('./pages/Today') }, [])
   const known = KNOWN.some((path) => location.pathname === path || location.pathname.startsWith('/homework/'))
   if (!known) return <NotFound />
-  if (session.loading) return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>
-  if (!session.user || !session.profile) return <Navigate to="/" replace />
+  if (session.loading && !session.profile) return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>
+  if (!session.profile || !session.uid) return <Navigate to="/" replace />
   return <SchoolProvider><Shell /></SchoolProvider>
 }
 

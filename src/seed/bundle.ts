@@ -55,6 +55,29 @@ export interface Bundle {
     kudosCategory: 'Helpful' | 'Creative' | 'Leadership' | 'Kindness' | null
     kudosLabel: string | null
   }>
+  schoolSummary: {
+    schoolId: string
+    studentCount: number
+    classCount: number
+    guardianCount: number
+    homeworkComplete: number
+    homeworkTotal: number
+    pendingMeetings: number
+    meetings: Record<string, { id: string; title: string; response: string }>
+    announcements: Record<string, { id: string; title: string; signedCount: number; audienceCount: number }>
+    classes: Record<string, { name: string; today: { present: number; late: number; absent: number; excused: number }; history: Record<string, { present: number; late: number; absent: number; excused: number }> }>
+  }
+  classSummaries: Record<string, {
+    schoolId: string
+    classId: string
+    name: string
+    room: string
+    code: string
+    marked: boolean
+    roster: { id: string; fullName: string }[]
+    homework: Record<string, { title: string; subject: string; dueAt: string; completeCount: number; pendingCount: number; flaggedCount: number }>
+    notes: { id: string; body: string; createdAt: string }[]
+  }>
   diaryCards: Record<string, {
     schoolId: string
     homeworkId: string
@@ -437,6 +460,66 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
       kudosLabel: stars[0]?.note ?? null,
     }
   }
+  const classSummaries: Record<string, {
+    schoolId: string
+    classId: string
+    name: string
+    room: string
+    code: string
+    marked: boolean
+    roster: { id: string; fullName: string }[]
+    homework: Record<string, { title: string; subject: string; dueAt: string; completeCount: number; pendingCount: number; flaggedCount: number }>
+    notes: { id: string; body: string; createdAt: string }[]
+  }> = {}
+  const pulse: Record<string, {
+    name: string
+    today: { present: number; late: number; absent: number; excused: number }
+    history: Record<string, { present: number; late: number; absent: number; excused: number }>
+  }> = {}
+  const tallyMarks = (marks: Record<string, { status: string }> = {}) => {
+    const counts = { present: 0, late: 0, absent: 0, excused: 0 }
+    for (const mark of Object.values(marks)) {
+      if (mark.status in counts) counts[mark.status as keyof typeof counts] += 1
+    }
+    return counts
+  }
+  for (const [classId, room] of Object.entries(classes)) {
+    const roster = Object.entries(students).filter(([, student]) => student.classId === classId).map(([id, student]) => ({ id, fullName: student.fullName }))
+    const homeworkMap: Record<string, { title: string; subject: string; dueAt: string; completeCount: number; pendingCount: number; flaggedCount: number }> = {}
+    for (const [id, item] of Object.entries(homework)) {
+      if (item.classId !== classId) continue
+      homeworkMap[id] = { title: item.title, subject: item.subject, dueAt: item.dueAt, completeCount: item.completeCount ?? 0, pendingCount: item.pendingCount ?? 0, flaggedCount: item.flaggedCount ?? 0 }
+    }
+    classSummaries[classId] = {
+      schoolId: SCHOOL_ID, classId, name: room.name, room: room.room, code: room.code,
+      marked: Boolean(attendance[`${today}_${classId}`]),
+      roster, homework: homeworkMap,
+      notes: Object.entries(notes).filter(([, note]) => note.classId === classId).slice(0, 3).map(([id, note]) => ({ id, body: note.body, createdAt: note.createdAt })),
+    }
+    const history: Record<string, { present: number; late: number; absent: number; excused: number }> = {}
+    for (const row of Object.values(attendance)) {
+      if (row.classId !== classId) continue
+      history[row.date] = tallyMarks(row.marks)
+    }
+    pulse[classId] = {
+      name: room.name,
+      today: history[today] ?? { present: 0, late: 0, absent: 0, excused: 0 },
+      history,
+    }
+  }
+  const schoolSummary = {
+    schoolId: SCHOOL_ID,
+    studentCount: Object.keys(students).length,
+    classCount: Object.keys(classes).length,
+    guardianCount,
+    homeworkComplete: Object.values(homework).reduce((sum, item) => sum + (item.completeCount ?? 0), 0),
+    homeworkTotal: Object.values(homework).reduce((sum, item) => sum + (item.completeCount ?? 0) + (item.pendingCount ?? 0) + (item.flaggedCount ?? 0), 0),
+    pendingMeetings: Object.values(meetings).filter((meeting) => meeting.response === 'pending').length,
+    meetings: Object.fromEntries(Object.entries(meetings).map(([id, meeting]) => [id, { id, title: meeting.title, response: meeting.response }])),
+    announcements: Object.fromEntries(Object.entries(announcements).map(([id, item]) => [id, { id, title: item.title, signedCount: item.signedCount ?? 0, audienceCount: item.audienceCount ?? 0 }])),
+    classes: pulse,
+  }
+
   for (const submission of submissions) {
     const item = homework[submission.homeworkId]
     if (!item) continue
@@ -462,7 +545,7 @@ export function buildBundle(now = new Date(), ids: PersonaUids = DEFAULT_UIDS): 
       peopleCount: Object.keys(users).length,
       inactiveCount: 0,
     },
-    users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings,     notifications, audit, familyBrief, diaryCards, today,
+    users, classes, students, attendance, marks: markDocs, homework, submissions, messages, notes, kudos, announcements, reads, meetings,     notifications, audit, familyBrief, diaryCards, schoolSummary, classSummaries, today,
   }
 }
 

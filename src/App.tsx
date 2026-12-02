@@ -7,7 +7,7 @@ const Diary = lazy(() => import('./Diary').then((mod) => ({ default: mod.Diary }
 
 export function App() {
   const session = useSession()
-  const signedIn = Boolean(session.user && session.profile)
+  const signedIn = Boolean(session.profile && session.uid)
   return (
     <Routes>
       <Route path="/" element={signedIn ? <Navigate to="/today" replace /> : <Launcher />} />

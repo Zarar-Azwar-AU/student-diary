@@ -23,6 +23,7 @@ import type {
   UserProfile,
 } from './types'
 import { SCHOOL_ID } from './types'
+import { readDiaryCache, writeDiaryCache } from './snapshot'
 
 type WithId<T> = T & { id: string }
 
@@ -62,7 +63,7 @@ export interface SchoolStats {
   inactive: number
 }
 
-interface SchoolData {
+export interface SchoolData {
   classes: WithId<ClassDoc>[]
   students: WithId<StudentDoc>[]
   attendance: WithId<AttendanceDoc>[]
@@ -128,8 +129,10 @@ function slicesFor(path: string, role: Role) {
       ? ['homework', 'submissions', 'students', 'classes', 'media'] as const
       : ['homework', 'submissions', 'students', 'classes', 'media'] as const
   }
+  if (role === 'principal' && screen === 'today') return ['schoolSummary'] as const
   if (role === 'principal') return ['classes', 'attendance', 'homework', 'meetings', 'announcements', 'meta'] as const
   if (role === 'admin') return ['classes', 'meta'] as const
+  if (role === 'teacher' && screen === 'today') return ['classSummary'] as const
   if (role === 'teacher') return ['classes', 'students', 'attendance', 'homework'] as const
   if (role === 'parent' && (screen === 'today')) return ['dashboard'] as const
   if (role === 'parent') return ['students', 'classes', 'marks', 'homework', 'submissions', 'notes', 'kudos', 'meetings', 'announcements'] as const
@@ -144,18 +147,59 @@ function daysBefore(iso: string, days: number) {
   return date.toISOString().slice(0, 10)
 }
 
+interface SchoolClassPulse {
+  name: string
+  today: { present: number; late: number; absent: number; excused: number }
+  history: Record<string, { present: number; late: number; absent: number; excused: number }>
+}
+
+interface SchoolSummaryDoc {
+  studentCount: number
+  classCount: number
+  guardianCount: number
+  homeworkComplete: number
+  homeworkTotal: number
+  pendingMeetings: number
+  meetings: Record<string, { id: string; title: string; response: string }> | { id: string; title: string; response: string }[]
+  announcements: Record<string, { id: string; title: string; signedCount: number; audienceCount: number }> | { id: string; title: string; signedCount: number; audienceCount: number }[]
+  classes: Record<string, SchoolClassPulse>
+}
+
+interface ClassSummaryDoc {
+  name: string
+  room: string
+  code: string
+  marked: boolean
+  roster: { id: string; fullName: string }[]
+  homework: Record<string, { title: string; subject: string; dueAt: string; completeCount: number; pendingCount: number; flaggedCount: number }> | { id: string; title: string; subject: string; dueAt: string; completeCount: number; pendingCount: number; flaggedCount: number }[]
+  notes: { id: string; body: string; createdAt: string }[]
+  recentNotes?: Record<string, { id: string; body: string; createdAt: string }>
+}
+
+function fakeMarks(counts: { present: number; late: number; absent: number; excused: number }): AttendanceDoc['marks'] {
+  const marks: AttendanceDoc['marks'] = {}
+  const add = (status: AttendanceDoc['marks'][string]['status'], count: number) => {
+    for (let index = 0; index < count; index += 1) marks[`${status}-${index}`] = { status, note: '' }
+  }
+  add('present', counts.present)
+  add('late', counts.late)
+  add('absent', counts.absent)
+  add('excused', counts.excused)
+  return marks
+}
+
 function rows<T>(snap: { docs: { id: string; data: () => unknown }[] }): WithId<T>[] {
   return snap.docs.map((item) => ({ id: item.id, ...(item.data() as T) }))
 }
 
 export function SchoolProvider({ children }: { children: ReactNode }) {
-  const { profile, uid } = useSession()
+  const { profile, uid, user } = useSession()
   const location = useLocation()
   const [tick, setTick] = useState(0)
   const [wantStudents, setWantStudents] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !readDiaryCache(uid))
   const [error, setError] = useState('')
-  const [data, setData] = useState<SchoolData>(EMPTY)
+  const [data, setData] = useState<SchoolData>(() => readDiaryCache(uid) ?? EMPTY)
   const [notifications, setNotifications] = useState<WithId<NoticeDoc>[]>([])
   const [hasMoreUsers, setHasMoreUsers] = useState(false)
   const [sliceErrors, setSliceErrors] = useState<string[]>([])
@@ -174,7 +218,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   }, [uid])
 
   useEffect(() => {
-    if (!profile || !uid) return
+    if (!profile || !uid || !user) return
     let cancel = false
     const role = profile.role
     const path = location.pathname
@@ -186,12 +230,76 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     const homeworkLimit = role === 'principal' || role === 'admin' || path.startsWith('/homework') ? 24 : 8
     const listLimit = wide ? 40 : 8
     const cutoff = daysBefore(today, path.startsWith('/attendance') ? 21 : 16)
-    setLoading(true)
+    if (!readDiaryCache(uid)) setLoading(true)
     setError('')
 
     const run = async () => {
       const partial: Partial<SchoolData> = {}
       const jobs: Promise<void>[] = []
+
+      if (need.has('schoolSummary')) jobs.push((async () => {
+        const snap = await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))
+        if (!snap.exists()) throw new Error('School summary is not ready.')
+        const summary = snap.data() as SchoolSummaryDoc
+        const rooms = Object.entries(summary.classes ?? {})
+        partial.stats = {
+          students: summary.studentCount, guardians: summary.guardianCount,
+          people: summary.studentCount + summary.guardianCount, inactive: 0,
+        }
+        partial.classes = rooms.map(([id, room]) => ({
+          id, schoolId: SCHOOL_ID, code: room.name, name: room.name, grade: '', section: '', room: '',
+          leadTeacherId: '', teacherIds: [], studentCount: room.today.present + room.today.late + room.today.absent + room.today.excused,
+        }))
+        partial.attendance = rooms.flatMap(([id, room]) => Object.entries(room.history ?? {}).map(([date, counts]) => ({
+          id: `${date}_${id}`, schoolId: SCHOOL_ID, classId: id, date, recordedBy: '',
+          marks: fakeMarks(counts),
+        })))
+        partial.homework = [{
+          id: 'summary-homework', schoolId: SCHOOL_ID, classId: '', teacherId: '', subject: 'Summary', title: 'Summary',
+          instructions: '', dueAt: today, createdAt: today,
+          completeCount: summary.homeworkComplete, pendingCount: Math.max(0, summary.homeworkTotal - summary.homeworkComplete), flaggedCount: 0,
+        }]
+        const meetingRows = Array.isArray(summary.meetings) ? summary.meetings : Object.values(summary.meetings)
+        const announcementRows = Array.isArray(summary.announcements) ? summary.announcements : Object.values(summary.announcements)
+        partial.meetings = meetingRows.map((meeting) => ({
+          id: meeting.id, schoolId: SCHOOL_ID, classId: '', title: meeting.title, studentId: '', parentId: '', teacherId: '',
+          scheduledBy: '', startsAt: today, endsAt: today, location: '', agenda: '', response: meeting.response as 'pending', updatedAt: today,
+        }))
+        partial.announcements = announcementRows.map((item) => ({
+          id: item.id, schoolId: SCHOOL_ID, scope: 'school' as const, classId: null, title: item.title, body: '',
+          requiresAck: true, authorId: '', signedCount: item.signedCount, audienceCount: item.audienceCount, createdAt: today,
+        }))
+      })())
+
+      if (need.has('classSummary')) jobs.push((async () => {
+        const classId = classIds[0]
+        if (!classId) return
+        const snap = await getDoc(doc(db, 'classSummary', classId))
+        if (!snap.exists()) throw new Error('Class summary is not ready.')
+        const board = snap.data() as ClassSummaryDoc
+        partial.classes = [{
+          id: classId, schoolId: SCHOOL_ID, code: board.code, name: board.name, grade: '', section: '', room: board.room,
+          leadTeacherId: '', teacherIds: [],
+        }]
+        partial.students = board.roster.map((student) => ({
+          id: student.id, schoolId: SCHOOL_ID, studentCode: student.id, fullName: student.fullName, classId, rollNo: 0, parentUids: [], userId: null,
+        }))
+        partial.attendance = board.marked ? [{
+          id: `${today}_${classId}`, schoolId: SCHOOL_ID, classId, date: today, marks: {}, recordedBy: '',
+        }] : []
+        const homeworkItems = Array.isArray(board.homework)
+          ? board.homework
+          : Object.entries(board.homework).map(([id, item]) => ({ id, ...item }))
+        partial.homework = homeworkItems.map((item) => ({
+          id: item.id, schoolId: SCHOOL_ID, classId, teacherId: '', subject: item.subject, title: item.title,
+          instructions: '', dueAt: item.dueAt, createdAt: item.dueAt,
+          completeCount: item.completeCount, pendingCount: item.pendingCount, flaggedCount: item.flaggedCount,
+        }))
+        const recent = board.recentNotes ? Object.values(board.recentNotes) : board.notes
+        partial.notes = recent.map((note) => ({
+          id: note.id, schoolId: SCHOOL_ID, studentId: '', classId, teacherId: '', subject: 'General', body: note.body, createdAt: note.createdAt,
+        }))
+      })())
 
       if (need.has('meta')) jobs.push((async () => {
         const snap = await getDoc(doc(db, 'schools', SCHOOL_ID))
@@ -441,14 +549,18 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       if (cancel) return
       setSliceErrors(failures)
       setError(failures.length > 0 && settled.length > 0 && settled.every((result) => result.status === 'rejected') ? failures[0] : '')
-      setData((current) => ({
-        ...current,
-        ...partial,
-        homework: partial.homework ?? (need.has('homework') ? homework : current.homework),
-        submissions: partial.submissions ?? (need.has('submissions') ? submissions : current.submissions),
-        reads: need.has('reads') ? reads : current.reads,
-        stats: partial.stats ?? current.stats,
-      }))
+      setData((current) => {
+        const next = {
+          ...current,
+          ...partial,
+          homework: partial.homework ?? (need.has('homework') ? homework : current.homework),
+          submissions: partial.submissions ?? (need.has('submissions') ? submissions : current.submissions),
+          reads: need.has('reads') ? reads : current.reads,
+          stats: partial.stats ?? current.stats,
+        }
+        writeDiaryCache(uid, next)
+        return next
+      })
       performance.mark('diary:data')
       setLoading(false)
     }
@@ -460,7 +572,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       }
     })
     return () => { cancel = true }
-  }, [profile, uid, location.pathname, tick, wantStudents, today])
+  }, [profile, uid, user, location.pathname, tick, wantStudents, today])
 
   const insertHomework = useCallback((item: WithId<HomeworkDoc>, rows: SubmissionDoc[]) => {
     setData((current) => ({

@@ -167,6 +167,36 @@ service cloud.firestore {
           || (data.kind == 'urgent' && data.priority == 'urgent' && data.href == '/timeline' && data.title.matches('^Urgent: .{1,120}$'))
         );
     }
+    function submissionPath(homeworkId) {
+      return /databases/$(database)/documents/homework/$(homeworkId)/submissions/$(me().studentId);
+    }
+    function studentJustCompleted(homeworkId) {
+      return get(submissionPath(homeworkId)).data.state != 'complete'
+        && getAfter(submissionPath(homeworkId)).data.state == 'complete';
+    }
+    function studentClassProgress() {
+      let homeworkId = request.resource.data.progressHomeworkId;
+      let before = resource.data.homework[homeworkId];
+      let after = request.resource.data.homework[homeworkId];
+      return isStudent()
+        && homeworkId is string
+        && inMyClass(resource.data.classId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['homework', 'progressHomeworkId'])
+        && request.resource.data.homework.diff(resource.data.homework).affectedKeys().hasOnly([homeworkId])
+        && after.diff(before).affectedKeys().hasOnly(['completeCount', 'pendingCount'])
+        && after.completeCount == before.completeCount + 1
+        && after.pendingCount == before.pendingCount - 1
+        && studentJustCompleted(homeworkId);
+    }
+    function studentSchoolProgress() {
+      let homeworkId = request.resource.data.lastCompletion.homeworkId;
+      return isStudent()
+        && homeworkId is string
+        && request.resource.data.lastCompletion.studentId == me().studentId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['homeworkComplete', 'updatedAt', 'lastCompletion'])
+        && request.resource.data.homeworkComplete == resource.data.homeworkComplete + 1
+        && studentJustCompleted(homeworkId);
+    }
     function meetingReply() {
       let data = request.resource.data;
       return isParent()
@@ -190,6 +220,24 @@ service cloud.firestore {
         && resource.data.ownerUid == request.auth.uid
         && resource.data.done == false
         && request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    match /schoolSummary/{id} {
+      allow read: if isAdmin() || isPrincipal();
+      allow create: if isAdmin();
+      allow update: if isAdmin() || isPrincipal() || studentSchoolProgress() || (
+        isTeacher()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classes', 'homeworkComplete', 'homeworkTotal', 'updatedAt'])
+        && request.resource.data.classes.diff(resource.data.classes).affectedKeys().hasOnly(me().classIds)
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /classSummary/{classId} {
+      allow read: if isAdmin() || isPrincipal() || teaches(classId);
+      allow create: if isAdmin() || teaches(classId);
+      allow update: if isAdmin() || teaches(classId) || studentClassProgress();
+      allow delete: if isAdmin();
     }
 
     match /schools/{id} {

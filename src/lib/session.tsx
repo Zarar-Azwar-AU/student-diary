@@ -1,6 +1,7 @@
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { auth } from './firebaseAuth'
+import { clearDiaryCache, readCachedProfile, writeCachedProfile } from './snapshot'
 import type { UserProfile } from './types'
 
 interface SessionValue {
@@ -19,9 +20,11 @@ const SessionContext = createContext<SessionValue | null>(null)
 const firebaseReady = import('./firebase')
 
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const cached = readCachedProfile()
   const [user, setUser] = useState<User | null>(null)
-  const [profile, setProfile] = useState<UserProfile | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [profile, setProfile] = useState<UserProfile | null>(cached?.profile ?? null)
+  const [cachedUid, setCachedUid] = useState<string | null>(cached?.uid ?? null)
+  const [loading, setLoading] = useState(!cached)
   const [error, setError] = useState('')
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => (localStorage.getItem('diary-theme') === 'dark' ? 'dark' : 'light'))
 
@@ -48,7 +51,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         unsubProfile()
         unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
           performance.mark('diary:profile')
-          setProfile(snap.exists() ? (snap.data() as UserProfile) : null)
+          const nextProfile = snap.exists() ? (snap.data() as UserProfile) : null
+          setProfile(nextProfile)
+          if (nextProfile) writeCachedProfile(next.uid, nextProfile)
+          setCachedUid(next.uid)
           setLoading(false)
         }, () => {
           setProfile(null)
@@ -66,7 +72,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value = useMemo<SessionValue>(() => ({
     user,
     profile,
-    uid: user?.uid ?? null,
+    uid: user?.uid ?? cachedUid,
     loading,
     error,
     theme,
@@ -80,8 +86,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         throw new Error('sign-in failed')
       }
     },
-    signOutUser: () => signOut(auth),
-  }), [user, profile, loading, error, theme])
+    signOutUser: async () => {
+      clearDiaryCache()
+      setCachedUid(null)
+      setProfile(null)
+      await signOut(auth)
+    },
+  }), [user, profile, cachedUid, loading, error, theme])
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
 }

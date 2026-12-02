@@ -6,6 +6,7 @@ import { db } from '../lib/firebase'
 import { useSchool } from '../lib/school'
 import { useSession } from '../lib/session'
 import { SIMULATED } from '../lib/types'
+import { clearDiaryCache } from '../lib/snapshot'
 import { resetDemoData } from '../seed/reset'
 import { Badge, Card, Field, Modal, inputClass, statusTone, useToast } from '../components/ui'
 import { arrayUnion, doc, setDoc, updateDoc } from 'firebase/firestore'
@@ -383,7 +384,7 @@ export function AdminPage() {
             if (!confirm) { setConfirm(true); return }
             if (!uid) return
             setBusy(true)
-            void resetDemoData(db, uid).then((count) => toast(`Demo data reset (${count} writes).`)).catch((reason: unknown) => toast(reason instanceof Error ? reason.message : 'Reset failed.')).finally(() => { setBusy(false); setConfirm(false); school.refresh() })
+            void resetDemoData(db, uid).then((count) => { clearDiaryCache(); toast(`Demo data reset (${count} writes).`) }).catch((reason: unknown) => toast(reason instanceof Error ? reason.message : 'Reset failed.')).finally(() => { setBusy(false); setConfirm(false); school.refresh() })
           }}>{busy ? 'Resetting…' : confirm ? 'Yes, reset the diary' : 'Reset demo data'}</button>
           {confirm && !busy ? <button type="button" className="min-h-11 rounded-[10px] border px-4 font-semibold" onClick={() => setConfirm(false)}>Cancel</button> : null}
         </div>

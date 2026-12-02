@@ -7,6 +7,21 @@ import { useSession } from '../lib/session'
 import { PERSONAS, SIMULATED } from '../lib/types'
 import { Avatar } from './ui'
 
+function prefetchRoute(path: string) {
+  const loaders: Record<string, () => Promise<unknown>> = {
+    '/today': () => import('../pages/Today'),
+    '/attendance': () => import('../pages/Attendance'),
+    '/homework': () => import('../pages/Homework'),
+    '/notes': () => import('../pages/More'),
+    '/circulars': () => import('../pages/More'),
+    '/meetings': () => import('../pages/More'),
+    '/notifications': () => import('../pages/More'),
+    '/admin': () => import('../pages/More'),
+    '/import': () => import('../pages/ImportWizard'),
+  }
+  void loaders[path]?.()
+}
+
 const NAV = {
   principal: [
     ['/today', 'Overview', LayoutDashboard],
@@ -109,7 +124,7 @@ export function Shell() {
         <p className="mb-2 px-2 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">{role}</p>
         <nav className="flex flex-col gap-1" aria-label="Primary">
           {items.map(([to, label, Icon]) => (
-            <NavLink key={to} to={to} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-semibold no-underline ${isActive ? 'bg-[var(--fill)] text-white' : 'text-[var(--text)] hover:bg-[var(--surface-2)]'}`}>
+            <NavLink key={to} to={to} onMouseEnter={() => prefetchRoute(to)} className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-semibold no-underline ${isActive ? 'bg-[var(--fill)] text-white' : 'text-[var(--text)] hover:bg-[var(--surface-2)]'}`}>
               <Icon size={18} /> {label}
             </NavLink>
           ))}

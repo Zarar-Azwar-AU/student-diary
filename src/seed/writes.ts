@@ -39,5 +39,7 @@ export function bundleWrites(bundle: Bundle): WriteOp[] {
   for (const [id, data] of Object.entries(bundle.audit)) push(`auditLogs/${id}`, data)
   for (const [id, data] of Object.entries(bundle.familyBrief)) push(`familyBrief/${id}`, data)
   for (const [id, data] of Object.entries(bundle.diaryCards)) push(`diaryCards/${id}`, data)
+  push('schoolSummary/oakridge', bundle.schoolSummary)
+  for (const [id, data] of Object.entries(bundle.classSummaries)) push(`classSummary/${id}`, data)
   return ops
 }

@@ -1,9 +1,36 @@
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      injectRegister: false,
+      includeAssets: ['favicon.svg'],
+      manifest: {
+        name: 'Student Diary',
+        short_name: 'Diary',
+        description: 'Oakridge Academy student diary',
+        theme_color: '#1d4ed8',
+        background_color: '#f7f9fc',
+        display: 'standalone',
+        start_url: '/',
+        icons: [{ src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+      },
+      workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        navigateFallback: '/index.html',
+        globPatterns: ['**/*.{js,css,html,svg,ico,woff2}'],
+        navigateFallbackDenylist: [/^\/__/, /googleapis\.com/, /firebaseio\.com/, /firestore\.googleapis\.com/],
+        runtimeCaching: [],
+      },
+    }),
+  ],
   resolve: {
     alias: { '@': new URL('./src', import.meta.url).pathname },
   },

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { initializeApp, getApp } from 'firebase/app'
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth'
-import { doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { doc, increment, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 import { audit } from '../lib/actions'
 import { db } from '../lib/firebase'
 import { useSchool } from '../lib/school'
@@ -145,7 +145,10 @@ export function ImportWizard() {
         count += 1
       }
     }
-    if (type === 'classes' || type === 'students') await batch.commit()
+    if (type === 'classes' || type === 'students') {
+      await batch.commit()
+      await updateDoc(doc(db, 'schoolSummary', 'oakridge'), type === 'classes' ? { classCount: increment(count) } : { studentCount: increment(count) }).catch(() => undefined)
+    }
     if (type === 'teachers' || type === 'parents') {
       for (const row of valid) {
         const value = (field: string) => String(row[map[field] || field] ?? '').trim()

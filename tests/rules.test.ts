@@ -328,4 +328,53 @@ describe('privacy boundaries from the live report', () => {
     denied.set(doc(stranger, 'homework/hw_other/media/main'), { imageDataUrl: photo })
     await assertFails(denied.commit())
   })
+
+  it('lets staff read only their own summary documents', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const database = context.firestore()
+      await setDoc(doc(database, 'schoolSummary/oakridge'), {
+        schoolId: 'oakridge', studentCount: 1, classCount: 2, guardianCount: 1,
+        homeworkComplete: 0, homeworkTotal: 0, pendingMeetings: 0, meetings: {}, announcements: {},
+        classes: {
+          class_5b: { name: 'Grade 5-B', today: { present: 0, late: 0, absent: 0, excused: 0 }, history: {} },
+          class_7a: { name: 'Grade 7-A', today: { present: 0, late: 0, absent: 0, excused: 0 }, history: {} },
+        },
+      })
+      await setDoc(doc(database, 'classSummary/class_5b'), { schoolId: 'oakridge', classId: 'class_5b', name: 'Grade 5-B', room: '104', code: '5-B', marked: false, roster: [], homework: {}, notes: [] })
+      await setDoc(doc(database, 'classSummary/class_7a'), { schoolId: 'oakridge', classId: 'class_7a', name: 'Grade 7-A', room: '201', code: '7-A', marked: false, roster: [], homework: {}, notes: [] })
+    })
+    const tahira = env.authenticatedContext('teacher_tahira').firestore()
+    const saad = env.authenticatedContext('student_saad').firestore()
+    await assertSucceeds(getDoc(doc(tahira, 'classSummary/class_5b')))
+    await assertFails(getDoc(doc(tahira, 'classSummary/class_7a')))
+    await assertFails(getDoc(doc(saad, 'schoolSummary/oakridge')))
+    await assertSucceeds(updateDoc(doc(tahira, 'schoolSummary/oakridge'), { 'classes.class_5b.today': { present: 1, late: 0, absent: 0, excused: 0 } }))
+    await assertFails(updateDoc(doc(tahira, 'schoolSummary/oakridge'), { 'classes.class_7a.today': { present: 9, late: 0, absent: 0, excused: 0 } }))
+  })
+
+  it('lets a student bump summary counters only while completing their own work', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      const database = context.firestore()
+      await setDoc(doc(database, 'homework/hw1/submissions/stu_saad'), { state: 'pending', completedAt: null, flagReason: null })
+      await updateDoc(doc(database, 'homework/hw1'), { pendingCount: 1, completeCount: 0 })
+      await setDoc(doc(database, 'classSummary/class_5b'), {
+        schoolId: 'oakridge', classId: 'class_5b', name: 'Grade 5-B',
+        homework: { hw1: { title: 'Fractions', completeCount: 0, pendingCount: 1, flaggedCount: 0 } },
+      })
+      await setDoc(doc(database, 'schoolSummary/oakridge'), {
+        schoolId: 'oakridge', homeworkComplete: 0, homeworkTotal: 1, classes: {}, meetings: {}, announcements: {},
+      })
+    })
+    const saad = env.authenticatedContext('student_saad').firestore()
+    const forged = writeBatch(saad)
+    forged.update(doc(saad, 'classSummary/class_5b'), { 'homework.hw1.completeCount': 1, 'homework.hw1.pendingCount': 0, progressHomeworkId: 'hw1' })
+    forged.update(doc(saad, 'schoolSummary/oakridge'), { homeworkComplete: 1, updatedAt: '2026-12-02T00:00:00.000Z', lastCompletion: { homeworkId: 'hw1', studentId: 'stu_saad' } })
+    await assertFails(forged.commit())
+    const batch = writeBatch(saad)
+    batch.update(doc(saad, 'homework/hw1/submissions/stu_saad'), { state: 'complete', completedAt: '2026-12-02T00:00:00.000Z' })
+    batch.update(doc(saad, 'homework/hw1'), { pendingCount: 0, completeCount: 1 })
+    batch.update(doc(saad, 'classSummary/class_5b'), { 'homework.hw1.completeCount': 1, 'homework.hw1.pendingCount': 0, progressHomeworkId: 'hw1' })
+    batch.update(doc(saad, 'schoolSummary/oakridge'), { homeworkComplete: 1, updatedAt: '2026-12-02T00:00:00.000Z', lastCompletion: { homeworkId: 'hw1', studentId: 'stu_saad' } })
+    await assertSucceeds(batch.commit())
+  })
 })
