@@ -26,8 +26,19 @@ export default defineConfig({
         clientsClaim: true,
         navigateFallback: '/index.html',
         globPatterns: ['**/*.{js,css,html,svg,ico,woff2}'],
+        globIgnores: ['**/charts-*.js', '**/xlsx-*.js'],
         navigateFallbackDenylist: [/^\/__/, /googleapis\.com/, /firebaseio\.com/, /firestore\.googleapis\.com/],
-        runtimeCaching: [],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/(?:charts|xlsx)-.+\.js$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'diary-lazy-chunks',
+              expiration: { maxEntries: 8, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
       },
     }),
   ],

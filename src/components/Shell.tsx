@@ -63,6 +63,24 @@ const NAV = {
   ],
 } as const
 
+export function ShellSkeleton() {
+  return (
+    <div className="min-h-screen md:grid md:grid-cols-[256px_minmax(0,1fr)]" data-testid="diary-shell">
+      <aside className="hidden border-r border-[var(--border)] bg-[var(--surface)] p-4 md:block">
+        <div className="mb-6 h-10 w-40 animate-pulse rounded-xl bg-[var(--surface-2)]" />
+        <div className="space-y-2">
+          {[0, 1, 2, 3, 4].map((item) => <div key={item} className="h-11 animate-pulse rounded-[10px] bg-[var(--surface-2)]" />)}
+        </div>
+      </aside>
+      <div className="space-y-4 p-4">
+        <div className="h-11 w-48 animate-pulse rounded-full bg-[var(--surface-2)]" />
+        <div className="h-28 animate-pulse rounded-3xl bg-[var(--surface-2)]" />
+        <div className="h-40 animate-pulse rounded-2xl bg-[var(--surface-2)]" />
+      </div>
+    </div>
+  )
+}
+
 export function Shell() {
   const session = useSession()
   const school = useSchool()
@@ -107,9 +125,7 @@ export function Shell() {
     }).slice(0, 8)
   }, [query, items, school.students, school.classes])
 
-  if (session.loading || !session.profile) {
-    return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>
-  }
+  if (!session.profile) return <ShellSkeleton />
 
   return (
     <div className="min-h-screen md:grid md:grid-cols-[256px_minmax(0,1fr)]">
@@ -160,6 +176,7 @@ export function Shell() {
             <Avatar name={session.profile.displayName} color={session.profile.color} />
           </div>
         </header>
+        {school.refreshing ? <p className="px-4 pt-3 text-xs font-semibold text-[var(--muted)]">Updating…</p> : null}
         <div className="px-4 py-2 text-sm font-semibold leading-5" style={{ background: 'var(--banner-bg)', color: 'var(--banner-fg)' }}>
           <span className="md:hidden">Demo mode · shared sample data. In-app only.</span>
           <span className="hidden md:inline">Demo mode – simulated access, shared sample data. {SIMULATED}</span>

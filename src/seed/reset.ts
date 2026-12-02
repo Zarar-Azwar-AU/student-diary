@@ -1,6 +1,6 @@
 import { deleteApp, getApp, initializeApp } from 'firebase/app'
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from 'firebase/auth'
-import { collection, connectFirestoreEmulator, doc, getDocs, getFirestore, initializeFirestore, query, where, writeBatch, type DocumentReference, type Firestore } from 'firebase/firestore'
+import { collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, initializeFirestore, query, where, writeBatch, type DocumentReference, type Firestore } from 'firebase/firestore'
 import { buildBundle, DEFAULT_UIDS, STAFF_ACCOUNTS, type PersonaUids } from './bundle'
 import { bundleWrites, type WriteOp } from './writes'
 import { DEMO_PASSWORD, PERSONAS } from '../lib/types'
@@ -11,6 +11,15 @@ function useEmulator() {
   return fromProcess || fromVite
 }
 
+function quotaMessage(error: unknown) {
+  const code = typeof error === 'object' && error && 'code' in error ? String((error as { code: string }).code) : ''
+  const message = error instanceof Error ? error.message : String(error)
+  if (code === 'resource-exhausted' || message.includes('RESOURCE_EXHAUSTED') || message.includes('Spark daily write quota')) {
+    return 'Firestore write quota is exhausted (RESOURCE_EXHAUSTED). The Spark plan allows 20,000 writes a day. Wait for the quota to reset, then seed again.'
+  }
+  return null
+}
+
 async function commitChunks(database: Firestore, ops: { ref: DocumentReference; data?: Record<string, unknown>; kind: 'set' | 'delete' }[]) {
   for (let index = 0; index < ops.length; index += 40) {
     const batch = writeBatch(database)
@@ -18,8 +27,54 @@ async function commitChunks(database: Firestore, ops: { ref: DocumentReference; 
       if (op.kind === 'delete') batch.delete(op.ref)
       else batch.set(op.ref, op.data ?? {})
     }
-    await batch.commit()
+    try {
+      await Promise.race([
+        batch.commit(),
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('Firestore writes stalled. This usually means the Spark daily write quota is exhausted (RESOURCE_EXHAUSTED). Wait for the quota to reset, then seed again.')), 45000)
+        }),
+      ])
+    } catch (error) {
+      const quota = quotaMessage(error)
+      if (quota) throw new Error(quota)
+      throw error
+    }
   }
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, item]) => item !== undefined).sort(([left], [right]) => left.localeCompare(right))
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+const appendOnly = (path: string) => path.startsWith('kudos/') || path.startsWith('auditLogs/') || path.includes('/messages/')
+
+async function planWrites(database: Firestore, ops: WriteOp[]) {
+  const keep: WriteOp[] = []
+  const stale: string[] = []
+  for (let index = 0; index < ops.length; index += 40) {
+    const slice = ops.slice(index, index + 40)
+    const snaps = await Promise.all(slice.map(async (op) => {
+      try {
+        return await getDoc(doc(database, op.path))
+      } catch (error) {
+        const quota = quotaMessage(error)
+        if (quota) throw new Error(quota)
+        return null
+      }
+    }))
+    slice.forEach((op, offset) => {
+      const snap = snaps[offset]
+      if (snap?.exists() && canonical(snap.data()) === canonical(op.data)) return
+      if (snap?.exists() && appendOnly(op.path)) stale.push(op.path)
+      keep.push(op)
+    })
+  }
+  return { keep, stale }
 }
 
 function sideApp(label: string) {
@@ -81,7 +136,7 @@ async function deleteStale(db: Firestore, keep: Set<string>) {
     for (const read of reads[index].docs) if (!keep.has(read.ref.path)) extra.push(read.ref)
     if (!keep.has(item.ref.path)) extra.push(item.ref)
   })
-  for (const name of ['meetings', 'kudos', 'notes', 'attendance', 'marks', 'classes', 'students', 'auditLogs', 'schools']) {
+  for (const name of ['meetings', 'kudos', 'notes', 'attendance', 'marks', 'classes', 'students', 'auditLogs', 'schools', 'diaryCards', 'classSummary', 'schoolSummary']) {
     const snap = await getDocs(collection(db, name))
     for (const item of snap.docs) if (!keep.has(item.ref.path)) extra.push(item.ref)
   }
@@ -101,20 +156,43 @@ export async function resetDemoData(db: Firestore, keepUid: string, passed?: Par
   }
 
   const bundle = buildBundle(new Date(), ids)
-  const stamp = Date.now().toString(36)
-  const ops = bundleWrites(bundle).map((op) => {
-    const fresh = op.path.startsWith('kudos/') || op.path.startsWith('auditLogs/') || op.path.startsWith('notifications/') || op.path.includes('/messages/')
-    const path = fresh ? `${op.path}_${stamp}` : op.path
-    const data = path.startsWith('auditLogs/') ? { ...op.data, actorId: keepUid } : op.data
-    return path === op.path && data === op.data ? op : { ...op, path, data }
-  })
-  const adminOps = ops.filter((op) => !op.asUid)
+  const ops = bundleWrites(bundle).map((op) => (
+    op.path.startsWith('auditLogs/') ? { ...op, data: { ...op.data, actorId: keepUid } } : op
+  ))
+  const notices = ops.filter((op) => op.path.startsWith('notifications/'))
+  const planned = await planWrites(db, ops.filter((op) => !op.path.startsWith('notifications/')))
+  if (planned.stale.length) {
+    await commitChunks(db, planned.stale.map((path) => ({ ref: doc(db, path), kind: 'delete' as const })))
+  }
+  const skipNotice = new Set<string>()
+  const byRecipient = new Map<string, WriteOp[]>()
+  for (const op of notices) byRecipient.set(String(op.data.uid ?? ''), [...(byRecipient.get(String(op.data.uid ?? '')) ?? []), op])
+  for (const [uid, rows] of byRecipient) {
+    const email = emailByUid.get(uid)
+    if (!email) continue
+    await asAccount(`nread-${uid.slice(0, 6)}`, email, async (database) => {
+      const drop: DocumentReference[] = []
+      for (const op of rows) {
+        try {
+          const snap = await getDoc(doc(database, op.path))
+          if (snap.exists() && canonical(snap.data()) === canonical(op.data)) skipNotice.add(op.path)
+          else if (snap.exists()) drop.push(doc(database, op.path))
+        } catch (error) {
+          const quota = quotaMessage(error)
+          if (quota) throw new Error(quota)
+        }
+      }
+      if (drop.length) await commitChunks(database, drop.map((ref) => ({ ref, kind: 'delete' as const })))
+    })
+  }
+  const writable = [...planned.keep, ...notices.filter((op) => !skipNotice.has(op.path))]
+  const adminOps = writable.filter((op) => !op.asUid)
   await commitChunks(db, adminOps.map((op) => ({ ref: doc(db, op.path), data: op.data, kind: 'set' as const })))
 
   const roleByUid = new Map(Object.entries(bundle.users).map(([id, user]) => [id, user.role]))
   const phases = [
-    ops.filter((op) => op.asUid && roleByUid.get(op.asUid) !== 'student' && !op.path.includes('/messages/')),
-    ops.filter((op) => op.asUid && (roleByUid.get(op.asUid) === 'student' || op.path.includes('/messages/'))),
+    writable.filter((op) => op.asUid && roleByUid.get(op.asUid) !== 'student' && !op.path.includes('/messages/')),
+    writable.filter((op) => op.asUid && (roleByUid.get(op.asUid) === 'student' || op.path.includes('/messages/'))),
   ]
   for (const phase of phases) {
     const grouped = new Map<string, WriteOp[]>()

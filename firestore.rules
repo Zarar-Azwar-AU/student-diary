@@ -229,6 +229,22 @@ service cloud.firestore {
         isTeacher()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classes', 'homeworkComplete', 'homeworkTotal', 'updatedAt'])
         && request.resource.data.classes.diff(resource.data.classes).affectedKeys().hasOnly(me().classIds)
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['homeworkTotal'])
+          || (
+            request.resource.data.homeworkTotal is int
+            && request.resource.data.homeworkTotal >= resource.data.homeworkTotal
+            && request.resource.data.homeworkTotal - resource.data.homeworkTotal <= 40
+          )
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['homeworkComplete'])
+          || (
+            request.resource.data.homeworkComplete is int
+            && request.resource.data.homeworkComplete >= resource.data.homeworkComplete - 40
+            && request.resource.data.homeworkComplete <= resource.data.homeworkComplete + 1
+          )
+        )
       );
       allow delete: if isAdmin();
     }

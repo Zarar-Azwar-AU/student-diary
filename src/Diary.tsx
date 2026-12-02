@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { Shell } from './components/Shell'
+import { Shell, ShellSkeleton } from './components/Shell'
 import { SchoolProvider } from './lib/school'
 import { useSession } from './lib/session'
 import type { Role } from './lib/types'
@@ -25,8 +25,10 @@ function Guard() {
   useEffect(() => { void import('./pages/Today') }, [])
   const known = KNOWN.some((path) => location.pathname === path || location.pathname.startsWith('/homework/'))
   if (!known) return <NotFound />
-  if (session.loading && !session.profile) return <div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening your diary…</div>
-  if (!session.profile || !session.uid) return <Navigate to="/" replace />
+  if (!session.profile || !session.uid) {
+    if (session.loading || session.user) return <ShellSkeleton />
+    return <Navigate to="/" replace />
+  }
   return <SchoolProvider><Shell /></SchoolProvider>
 }
 
@@ -50,7 +52,7 @@ function NotFound() {
 
 export function Diary() {
   return (
-    <Suspense fallback={<div className="grid min-h-screen place-items-center text-[var(--muted)]">Opening the diary…</div>}>
+    <Suspense fallback={<ShellSkeleton />}>
       <Routes>
         <Route element={<Guard />}>
           <Route path="/today" element={<Today />} />

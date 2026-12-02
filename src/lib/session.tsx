@@ -1,6 +1,7 @@
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { auth } from './firebaseAuth'
+import { subscribePrime } from './prime'
 import { clearDiaryCache, readCachedProfile, writeCachedProfile } from './snapshot'
 import type { UserProfile } from './types'
 
@@ -33,6 +34,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('diary-theme', theme)
   }, [theme])
 
+  useEffect(() => subscribePrime((snap) => {
+    if (!snap) return
+    setProfile(snap.profile)
+    setCachedUid(snap.uid)
+    setLoading(false)
+  }), [])
+
   useEffect(() => {
     let unsubProfile = () => {}
     let closed = false
@@ -41,25 +49,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setUser(next)
       if (!next) {
         setProfile(null)
+        setCachedUid(null)
         setLoading(false)
         return
       }
-      setLoading(true)
       performance.mark('diary:auth')
+      const known = readCachedProfile()
+      if (known?.uid === next.uid) {
+        setProfile(known.profile)
+        setCachedUid(next.uid)
+        setLoading(false)
+      }
       void Promise.all([firebaseReady, import('firebase/firestore')]).then(([{ db }, { doc, onSnapshot }]) => {
         if (closed) return
         unsubProfile()
         unsubProfile = onSnapshot(doc(db, 'users', next.uid), (snap) => {
           performance.mark('diary:profile')
           const nextProfile = snap.exists() ? (snap.data() as UserProfile) : null
-          setProfile(nextProfile)
-          if (nextProfile) writeCachedProfile(next.uid, nextProfile)
-          setCachedUid(next.uid)
+          if (nextProfile) {
+            setProfile(nextProfile)
+            writeCachedProfile(next.uid, nextProfile)
+            setCachedUid(next.uid)
+          }
           setLoading(false)
-        }, () => {
-          setProfile(null)
-          setLoading(false)
-        })
+        }, () => setLoading(false))
       })
     })
     return () => {
@@ -91,6 +104,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setCachedUid(null)
       setProfile(null)
       await signOut(auth)
+      try {
+        const { recycleFirestore } = await import('./firebase')
+        await recycleFirestore()
+      } catch {
+        window.location.replace('/')
+      }
     },
   }), [user, profile, cachedUid, loading, error, theme])
 

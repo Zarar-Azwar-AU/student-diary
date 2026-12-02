@@ -26,7 +26,19 @@ function tally(marks: Record<string, { status: string }> = {}) {
 
 export function Today() {
   const { profile } = useSession()
+  const school = useSchool()
   if (!profile) return null
+  if (school.loading && school.classes.length === 0 && school.homework.length === 0 && school.stats.students === 0) {
+    return (
+      <div className="space-y-4" aria-hidden="true">
+        <div className="h-28 animate-pulse rounded-3xl bg-[var(--surface-2)]" />
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="h-40 animate-pulse rounded-2xl bg-[var(--surface-2)]" />
+          <div className="h-40 animate-pulse rounded-2xl bg-[var(--surface-2)]" />
+        </div>
+      </div>
+    )
+  }
   if (profile.role === 'principal') return <Principal />
   if (profile.role === 'admin') return <AdminHome />
   if (profile.role === 'teacher') return <TeacherHome />
@@ -99,7 +111,7 @@ function Principal() {
           <table className="w-full text-sm">
             <thead><tr><th className="p-1 text-left">Class</th>{heatDays.map((day) => <th key={day} className="p-1 text-[var(--muted)]">{day.slice(8)}</th>)}</tr></thead>
             <tbody>
-              {school.classes.map((room) => (
+              {[...school.classes].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).map((room) => (
                 <tr key={room.id}>
                   <td className="py-1 pr-2 font-semibold">{room.name}</td>
                   {heatDays.map((day) => {

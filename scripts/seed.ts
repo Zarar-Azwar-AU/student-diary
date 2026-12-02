@@ -95,7 +95,13 @@ if (!profile.exists()) {
   await setDoc(profileRef, adminProfile(PERSONAS[1].email))
 }
 
-const count = await resetDemoData(db, adminUid, uids)
+let count = 0
+try {
+  count = await resetDemoData(db, adminUid, uids)
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error)
+  process.exit(1)
+}
 const latest = await getDoc(bootstrapRef)
 if (latest.exists() && latest.data().done !== true) {
   await updateDoc(bootstrapRef, { done: true })

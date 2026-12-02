@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing'
-import { collection, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch, type Firestore } from 'firebase/firestore'
+import { acknowledge, completeHomework, createHomework, saveAttendance } from '../src/lib/actions'
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
 
 let env: RulesTestEnvironment
@@ -376,5 +377,70 @@ describe('privacy boundaries from the live report', () => {
     batch.update(doc(saad, 'classSummary/class_5b'), { 'homework.hw1.completeCount': 1, 'homework.hw1.pendingCount': 0, progressHomeworkId: 'hw1' })
     batch.update(doc(saad, 'schoolSummary/oakridge'), { homeworkComplete: 1, updatedAt: '2026-12-02T00:00:00.000Z', lastCompletion: { homeworkId: 'hw1', studentId: 'stu_saad' } })
     await assertSucceeds(batch.commit())
+  })
+
+  it('runs the teacher, student, and parent write functions without reading schoolSummary', async () => {
+    const photo = `data:image/png;base64,${'B'.repeat(40)}`
+    await env.withSecurityRulesDisabled(async (context) => {
+      const database = context.firestore()
+      await setDoc(doc(database, 'schoolSummary/oakridge'), {
+        schoolId: 'oakridge', studentCount: 1, classCount: 1, guardianCount: 1,
+        homeworkComplete: 0, homeworkTotal: 1, pendingMeetings: 0, meetings: {}, announcements: {},
+        classes: { class_5b: { name: 'Grade 5-B', today: { present: 0, late: 0, absent: 0, excused: 0 }, history: {} } },
+      })
+      await setDoc(doc(database, 'classSummary/class_5b'), {
+        schoolId: 'oakridge', classId: 'class_5b', name: 'Grade 5-B', room: '104', code: '5-B', marked: false, roster: [], homework: {}, notes: [],
+      })
+      await setDoc(doc(database, 'homework/hw_done'), {
+        schoolId: 'oakridge', classId: 'class_5b', teacherId: 'teacher_tahira', subject: 'Mathematics', title: 'Done check',
+        instructions: 'Finish the set.', dueAt: '2026-12-04T00:00:00.000Z', hasImage: false, pendingCount: 1, completeCount: 0, flaggedCount: 0, createdAt: '2026-12-02T00:00:00.000Z',
+      })
+      await setDoc(doc(database, 'homework/hw_done/submissions/stu_saad'), { state: 'pending', completedAt: null, flagReason: null })
+      await setDoc(doc(database, 'diaryCards/hw_done_stu_saad'), {
+        schoolId: 'oakridge', homeworkId: 'hw_done', studentId: 'stu_saad', classId: 'class_5b', title: 'Done check', subject: 'Mathematics', dueAt: '2026-12-04T00:00:00.000Z', state: 'pending', parentUids: ['parent_ayesha'],
+      })
+      await updateDoc(doc(database, 'classSummary/class_5b'), { homework: { hw_done: { title: 'Done check', subject: 'Mathematics', dueAt: '2026-12-04T00:00:00.000Z', completeCount: 0, pendingCount: 1, flaggedCount: 0 } } })
+      await setDoc(doc(database, 'announcements/circ1'), {
+        schoolId: 'oakridge', scope: 'school', classId: null, title: 'Sports day', body: 'Wear house colours.', requiresAck: true,
+        authorId: 'teacher_tahira', signedCount: 0, audienceCount: 1, createdAt: '2026-12-01T00:00:00.000Z',
+      })
+    })
+    const tahira = env.authenticatedContext('teacher_tahira').firestore() as unknown as Firestore
+    await assertFails(getDoc(doc(tahira, 'schoolSummary/oakridge')))
+    const posted = await createHomework({
+      classId: 'class_5b', teacherId: 'teacher_tahira', subject: 'Mathematics', title: 'Nightly sums',
+      instructions: 'Show every step in the notebook.', dueAt: '2026-12-20T16:00:00.000Z', studentIds: ['stu_saad'],
+      roster: [{ id: 'stu_saad', parentUids: ['parent_ayesha'] }],
+    }, tahira)
+    const withPhoto = await createHomework({
+      classId: 'class_5b', teacherId: 'teacher_tahira', subject: 'Mathematics', title: 'Photo sums',
+      instructions: 'Photograph the notebook page.', dueAt: '2026-12-20T16:00:00.000Z', studentIds: ['stu_saad'],
+      roster: [{ id: 'stu_saad', parentUids: ['parent_ayesha'] }], imageDataUrl: photo,
+    }, tahira)
+    await saveAttendance({
+      classId: 'class_5b', date: '2026-12-02', actorId: 'teacher_tahira', previous: {},
+      marks: { stu_saad: { status: 'present', note: '' } },
+      students: [{ id: 'stu_saad', fullName: 'Saad Khan', parentUids: ['parent_ayesha'] }],
+    }, tahira)
+    const saad = env.authenticatedContext('student_saad').firestore() as unknown as Firestore
+    await completeHomework('hw_done', 'stu_saad', saad)
+    const ayesha = env.authenticatedContext('parent_ayesha').firestore() as unknown as Firestore
+    await acknowledge({ announcementId: 'circ1', uid: 'parent_ayesha', studentId: 'stu_saad', signature: 'Ayesha Siddiqui' }, ayesha)
+    await env.withSecurityRulesDisabled(async (context) => {
+      const database = context.firestore()
+      const homework = await getDoc(doc(database, 'homework', posted))
+      const media = await getDoc(doc(database, 'homework', withPhoto, 'media', 'main'))
+      const roll = await getDoc(doc(database, 'attendance/2026-12-02_class_5b'))
+      const submission = await getDoc(doc(database, 'homework/hw_done/submissions/stu_saad'))
+      const summary = await getDoc(doc(database, 'schoolSummary/oakridge'))
+      const receipt = await getDoc(doc(database, 'announcements/circ1/reads/parent_ayesha'))
+      const card = await getDoc(doc(database, `diaryCards/${posted}_stu_saad`))
+      if (!homework.exists() || !card.exists()) throw new Error('homework post did not land')
+      if (media.data()?.imageDataUrl !== photo) throw new Error('photo was not stored')
+      if (roll.data()?.marks?.stu_saad?.status !== 'present') throw new Error('attendance was not saved')
+      if (submission.data()?.state !== 'complete') throw new Error('student complete did not land')
+      if (summary.data()?.homeworkTotal !== 3 || summary.data()?.homeworkComplete !== 1) throw new Error(`summary counts ${summary.data()?.homeworkTotal}/${summary.data()?.homeworkComplete}`)
+      if (!receipt.exists() || receipt.data()?.signature !== 'Ayesha Siddiqui') throw new Error('parent signature was not stored')
+    })
   })
 })

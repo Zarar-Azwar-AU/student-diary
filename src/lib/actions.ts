@@ -1,7 +1,30 @@
-import { addDoc, collection, doc, getDoc, increment, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
+import { addDoc, collection, doc, getDoc, increment, setDoc, updateDoc, writeBatch, type Firestore, type WriteBatch } from 'firebase/firestore'
 import { compressDiaryImage } from './images'
 import { db } from './firebase'
 import { SCHOOL_ID, SIMULATED, type AttendanceMark, type AttendanceStatus } from './types'
+
+function book(database?: Firestore) {
+  return database ?? db
+}
+
+function missingSummary(error: unknown) {
+  const code = typeof error === 'object' && error && 'code' in error ? String((error as { code: string }).code) : ''
+  const message = error instanceof Error ? error.message : ''
+  return code === 'not-found' || message.includes('NOT_FOUND')
+}
+
+async function commitKeepingSummary(database: Firestore, fill: (batch: WriteBatch, withSummary: boolean) => void) {
+  const first = writeBatch(database)
+  fill(first, true)
+  try {
+    await first.commit()
+  } catch (error) {
+    if (!missingSummary(error)) throw error
+    const second = writeBatch(database)
+    fill(second, false)
+    await second.commit()
+  }
+}
 
 export async function saveAttendance(input: {
   classId: string
@@ -10,74 +33,76 @@ export async function saveAttendance(input: {
   previous: Record<string, AttendanceMark>
   actorId: string
   students: { id: string; fullName: string; parentUids: string[] }[]
-}) {
-  const batch = writeBatch(db)
-  batch.set(doc(db, 'attendance', `${input.date}_${input.classId}`), {
-    schoolId: SCHOOL_ID,
-    classId: input.classId,
-    date: input.date,
-    marks: input.marks,
-    recordedBy: input.actorId,
-  })
+}, database?: Firestore) {
+  const store = book(database)
   let notified = 0
-  for (const student of input.students) {
-    const next = input.marks[student.id]
-    if (!next) continue
-    batch.set(doc(db, 'marks', `${input.date}_${student.id}`), {
-      schoolId: SCHOOL_ID,
-      classId: input.classId,
-      studentId: student.id,
-      date: input.date,
-      status: next.status,
-      note: next.note,
-      recordedBy: input.actorId,
-    })
-    batch.set(doc(db, 'familyBrief', student.id), {
-      schoolId: SCHOOL_ID, studentId: student.id, fullName: student.fullName, classId: input.classId,
-      parentUids: student.parentUids, todayStatus: next.status,
-    }, { merge: true })
-    const prev = input.previous[student.id]
-    if (next.status !== 'absent' && next.status !== 'late') continue
-    if (prev?.status === next.status) continue
-    for (const uid of student.parentUids) {
-      const ref = doc(collection(db, 'notifications'))
-      batch.set(ref, {
-        schoolId: SCHOOL_ID,
-        uid,
-        classId: input.classId,
-        priority: next.status === 'absent' ? 'urgent' : 'action',
-        title: `${student.fullName} was marked ${next.status}`,
-        body: `${input.date}. ${SIMULATED}`,
-        href: '/timeline',
-        readAt: null,
-        deliveryLabel: SIMULATED,
-        createdAt: new Date().toISOString(),
-      })
-      notified += 1
-    }
-  }
   const roll = { present: 0, late: 0, absent: 0, excused: 0 }
   for (const mark of Object.values(input.marks)) {
     if (mark.status in roll) roll[mark.status] += 1
   }
-  batch.set(doc(db, 'classSummary', input.classId), { schoolId: SCHOOL_ID, classId: input.classId, marked: true }, { merge: true })
-  if ((await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
-    batch.update(doc(db, 'schoolSummary', SCHOOL_ID), {
-      [`classes.${input.classId}.today`]: roll,
-      [`classes.${input.classId}.history.${input.date}`]: roll,
-      updatedAt: new Date().toISOString(),
+  await commitKeepingSummary(store, (batch, withSummary) => {
+    batch.set(doc(store, 'attendance', `${input.date}_${input.classId}`), {
+      schoolId: SCHOOL_ID,
+      classId: input.classId,
+      date: input.date,
+      marks: input.marks,
+      recordedBy: input.actorId,
     })
-  }
-  batch.set(doc(collection(db, 'auditLogs')), {
-    schoolId: SCHOOL_ID,
-    actorId: input.actorId,
-    action: 'attendance.save',
-    classId: input.classId,
-    date: input.date,
-    detail: `${input.date} ${input.classId}. ${notified} guardian notices. ${SIMULATED}`,
-    createdAt: new Date().toISOString(),
+    notified = 0
+    for (const student of input.students) {
+      const next = input.marks[student.id]
+      if (!next) continue
+      batch.set(doc(store, 'marks', `${input.date}_${student.id}`), {
+        schoolId: SCHOOL_ID,
+        classId: input.classId,
+        studentId: student.id,
+        date: input.date,
+        status: next.status,
+        note: next.note,
+        recordedBy: input.actorId,
+      })
+      batch.set(doc(store, 'familyBrief', student.id), {
+        schoolId: SCHOOL_ID, studentId: student.id, fullName: student.fullName, classId: input.classId,
+        parentUids: student.parentUids, todayStatus: next.status,
+      }, { merge: true })
+      const prev = input.previous[student.id]
+      if (next.status !== 'absent' && next.status !== 'late') continue
+      if (prev?.status === next.status) continue
+      for (const uid of student.parentUids) {
+        const ref = doc(collection(store, 'notifications'))
+        batch.set(ref, {
+          schoolId: SCHOOL_ID,
+          uid,
+          classId: input.classId,
+          priority: next.status === 'absent' ? 'urgent' : 'action',
+          title: `${student.fullName} was marked ${next.status}`,
+          body: `${input.date}. ${SIMULATED}`,
+          href: '/timeline',
+          readAt: null,
+          deliveryLabel: SIMULATED,
+          createdAt: new Date().toISOString(),
+        })
+        notified += 1
+      }
+    }
+    batch.set(doc(store, 'classSummary', input.classId), { schoolId: SCHOOL_ID, classId: input.classId, marked: true }, { merge: true })
+    if (withSummary) {
+      batch.update(doc(store, 'schoolSummary', SCHOOL_ID), {
+        [`classes.${input.classId}.today`]: roll,
+        [`classes.${input.classId}.history.${input.date}`]: roll,
+        updatedAt: new Date().toISOString(),
+      })
+    }
+    batch.set(doc(collection(store, 'auditLogs')), {
+      schoolId: SCHOOL_ID,
+      actorId: input.actorId,
+      action: 'attendance.save',
+      classId: input.classId,
+      date: input.date,
+      detail: `${input.date} ${input.classId}. ${notified} guardian notices. ${SIMULATED}`,
+      createdAt: new Date().toISOString(),
+    })
   })
-  await batch.commit()
   return notified
 }
 
@@ -91,69 +116,70 @@ export async function createHomework(input: {
   studentIds: string[]
   roster?: { id: string; parentUids: string[] }[]
   file?: File | null
-}) {
-  const refDoc = doc(collection(db, 'homework'))
-  const imageDataUrl = input.file ? await compressDiaryImage(input.file) : null
-  const batch = writeBatch(db)
-  batch.set(refDoc, {
-    schoolId: SCHOOL_ID,
-    classId: input.classId,
-    teacherId: input.teacherId,
-    subject: input.subject,
-    title: input.title,
-    instructions: input.instructions,
-    dueAt: input.dueAt,
-    hasImage: Boolean(imageDataUrl),
-    pendingCount: input.studentIds.length,
-    completeCount: 0,
-    flaggedCount: 0,
-    createdAt: new Date().toISOString(),
+  imageDataUrl?: string | null
+}, database?: Firestore) {
+  const store = book(database)
+  const refDoc = doc(collection(store, 'homework'))
+  const imageDataUrl = input.imageDataUrl ?? (input.file ? await compressDiaryImage(input.file) : null)
+  await commitKeepingSummary(store, (batch, withSummary) => {
+    batch.set(refDoc, {
+      schoolId: SCHOOL_ID,
+      classId: input.classId,
+      teacherId: input.teacherId,
+      subject: input.subject,
+      title: input.title,
+      instructions: input.instructions,
+      dueAt: input.dueAt,
+      hasImage: Boolean(imageDataUrl),
+      pendingCount: input.studentIds.length,
+      completeCount: 0,
+      flaggedCount: 0,
+      createdAt: new Date().toISOString(),
+    })
+    if (imageDataUrl) batch.set(doc(store, 'homework', refDoc.id, 'media', 'main'), { imageDataUrl })
+    for (const studentId of input.studentIds) {
+      batch.set(doc(store, 'homework', refDoc.id, 'submissions', studentId), {
+        state: 'pending', completedAt: null, flagReason: null,
+      })
+      const parents = input.roster?.find((student) => student.id === studentId)?.parentUids ?? []
+      batch.set(doc(store, 'diaryCards', `${refDoc.id}_${studentId}`), {
+        schoolId: SCHOOL_ID, homeworkId: refDoc.id, studentId, classId: input.classId, title: input.title.trim(),
+        subject: input.subject, dueAt: input.dueAt, state: 'pending', hasImage: Boolean(imageDataUrl), parentUids: parents,
+      })
+    }
+    batch.set(doc(store, 'classSummary', input.classId), {
+      schoolId: SCHOOL_ID,
+      classId: input.classId,
+      homework: { [refDoc.id]: { title: input.title.trim(), subject: input.subject, dueAt: input.dueAt, completeCount: 0, pendingCount: input.studentIds.length, flaggedCount: 0 } },
+    }, { mergeFields: [`homework.${refDoc.id}`, 'schoolId', 'classId'] })
+    if (withSummary) batch.update(doc(store, 'schoolSummary', SCHOOL_ID), { homeworkTotal: increment(input.studentIds.length), updatedAt: new Date().toISOString() })
   })
-  if (imageDataUrl) batch.set(doc(db, 'homework', refDoc.id, 'media', 'main'), { imageDataUrl })
-  for (const studentId of input.studentIds) {
-    batch.set(doc(db, 'homework', refDoc.id, 'submissions', studentId), {
-      state: 'pending', completedAt: null, flagReason: null,
-    })
-    const parents = input.roster?.find((student) => student.id === studentId)?.parentUids ?? []
-    batch.set(doc(db, 'diaryCards', `${refDoc.id}_${studentId}`), {
-      schoolId: SCHOOL_ID, homeworkId: refDoc.id, studentId, classId: input.classId, title: input.title.trim(),
-      subject: input.subject, dueAt: input.dueAt, state: 'pending', hasImage: Boolean(imageDataUrl), parentUids: parents,
-    })
-  }
-  batch.set(doc(db, 'classSummary', input.classId), {
-    schoolId: SCHOOL_ID,
-    classId: input.classId,
-    homework: { [refDoc.id]: { title: input.title.trim(), subject: input.subject, dueAt: input.dueAt, completeCount: 0, pendingCount: input.studentIds.length, flaggedCount: 0 } },
-  }, { mergeFields: [`homework.${refDoc.id}`, 'schoolId', 'classId'] })
-  if ((await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
-    batch.update(doc(db, 'schoolSummary', SCHOOL_ID), { homeworkTotal: increment(input.studentIds.length), updatedAt: new Date().toISOString() })
-  }
-  await batch.commit()
   return refDoc.id
 }
 
-export async function completeHomework(homeworkId: string, studentId: string) {
-  const homeworkRef = doc(db, 'homework', homeworkId)
+export async function completeHomework(homeworkId: string, studentId: string, database?: Firestore) {
+  const store = book(database)
+  const homeworkRef = doc(store, 'homework', homeworkId)
   const current = await getDoc(homeworkRef)
-  const batch = writeBatch(db)
-  batch.update(doc(db, 'homework', homeworkId, 'submissions', studentId), {
+  const batch = writeBatch(store)
+  batch.update(doc(store, 'homework', homeworkId, 'submissions', studentId), {
     state: 'complete', completedAt: new Date().toISOString(),
   })
   if (typeof current.data()?.pendingCount === 'number') {
     batch.update(homeworkRef, { pendingCount: increment(-1), completeCount: increment(1) })
   }
-  const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
+  const cardRef = doc(store, 'diaryCards', `${homeworkId}_${studentId}`)
   const card = await getDoc(cardRef)
   if (card.exists()) batch.update(cardRef, { state: 'complete', completedAt: new Date().toISOString() })
   const classId = current.data()?.classId
   if (typeof classId === 'string') {
-    batch.update(doc(db, 'classSummary', classId), {
+    batch.update(doc(store, 'classSummary', classId), {
       [`homework.${homeworkId}.completeCount`]: increment(1),
       [`homework.${homeworkId}.pendingCount`]: increment(-1),
       progressHomeworkId: homeworkId,
     })
   }
-  batch.update(doc(db, 'schoolSummary', SCHOOL_ID), {
+  batch.update(doc(store, 'schoolSummary', SCHOOL_ID), {
     homeworkComplete: increment(1),
     updatedAt: new Date().toISOString(),
     lastCompletion: { homeworkId, studentId },
@@ -161,8 +187,8 @@ export async function completeHomework(homeworkId: string, studentId: string) {
   try {
     await batch.commit()
   } catch {
-    const fallback = writeBatch(db)
-    fallback.update(doc(db, 'homework', homeworkId, 'submissions', studentId), {
+    const fallback = writeBatch(store)
+    fallback.update(doc(store, 'homework', homeworkId, 'submissions', studentId), {
       state: 'complete', completedAt: new Date().toISOString(),
     })
     if (typeof current.data()?.pendingCount === 'number') {
@@ -173,33 +199,36 @@ export async function completeHomework(homeworkId: string, studentId: string) {
   }
 }
 
-export async function flagSubmission(homeworkId: string, studentId: string, reason: string) {
-  const homeworkRef = doc(db, 'homework', homeworkId)
+export async function flagSubmission(homeworkId: string, studentId: string, reason: string, database?: Firestore) {
+  const store = book(database)
+  const homeworkRef = doc(store, 'homework', homeworkId)
   const current = await getDoc(homeworkRef)
-  const submissionRef = doc(db, 'homework', homeworkId, 'submissions', studentId)
+  const submissionRef = doc(store, 'homework', homeworkId, 'submissions', studentId)
   const submission = await getDoc(submissionRef)
-  const batch = writeBatch(db)
-  batch.update(submissionRef, { state: 'flagged', flagReason: reason })
   const counts = current.data()
   const previous = submission.data()?.state
-  if (typeof counts?.pendingCount === 'number' && previous && previous !== 'flagged') {
-    const patch: Record<string, unknown> = { flaggedCount: increment(1) }
-    if (previous === 'complete') patch.completeCount = increment(-1)
-    else patch.pendingCount = increment(-1)
-    batch.update(homeworkRef, patch)
-  }
-  const cardRef = doc(db, 'diaryCards', `${homeworkId}_${studentId}`)
-  if ((await getDoc(cardRef)).exists()) batch.update(cardRef, { state: 'flagged' })
+  const cardRef = doc(store, 'diaryCards', `${homeworkId}_${studentId}`)
+  const card = await getDoc(cardRef)
   const classId = current.data()?.classId
-  if (typeof classId === 'string' && previous && previous !== 'flagged' && (await getDoc(doc(db, 'classSummary', classId))).exists()) {
-    const patch: Record<string, unknown> = { [`homework.${homeworkId}.flaggedCount`]: increment(1) }
-    patch[`homework.${homeworkId}.${previous === 'complete' ? 'completeCount' : 'pendingCount'}`] = increment(-1)
-    batch.update(doc(db, 'classSummary', classId), patch)
-    if (previous === 'complete' && (await getDoc(doc(db, 'schoolSummary', SCHOOL_ID))).exists()) {
-      batch.update(doc(db, 'schoolSummary', SCHOOL_ID), { homeworkComplete: increment(-1), updatedAt: new Date().toISOString() })
+  const classSummary = typeof classId === 'string' ? await getDoc(doc(store, 'classSummary', classId)) : null
+  await commitKeepingSummary(store, (batch, withSummary) => {
+    batch.update(submissionRef, { state: 'flagged', flagReason: reason })
+    if (typeof counts?.pendingCount === 'number' && previous && previous !== 'flagged') {
+      const patch: Record<string, unknown> = { flaggedCount: increment(1) }
+      if (previous === 'complete') patch.completeCount = increment(-1)
+      else patch.pendingCount = increment(-1)
+      batch.update(homeworkRef, patch)
     }
-  }
-  await batch.commit()
+    if (card.exists()) batch.update(cardRef, { state: 'flagged' })
+    if (classSummary?.exists() && previous && previous !== 'flagged') {
+      const patch: Record<string, unknown> = { [`homework.${homeworkId}.flaggedCount`]: increment(1) }
+      patch[`homework.${homeworkId}.${previous === 'complete' ? 'completeCount' : 'pendingCount'}`] = increment(-1)
+      batch.update(doc(store, 'classSummary', classId as string), patch)
+    }
+    if (withSummary && previous === 'complete') {
+      batch.update(doc(store, 'schoolSummary', SCHOOL_ID), { homeworkComplete: increment(-1), updatedAt: new Date().toISOString() })
+    }
+  })
 }
 
 export async function sendMessage(input: { homeworkId: string; studentId: string; authorId: string; body: string; classId: string; notifyUid: string; title: string; href: string; kind?: 'question' }) {
@@ -222,11 +251,12 @@ export async function sendMessage(input: { homeworkId: string; studentId: string
   await addDoc(collection(db, 'notifications'), notice)
 }
 
-export async function acknowledge(input: { announcementId: string; uid: string; studentId: string | null; signature: string }) {
-  const ref = doc(db, 'announcements', input.announcementId)
+export async function acknowledge(input: { announcementId: string; uid: string; studentId: string | null; signature: string }, database?: Firestore) {
+  const store = book(database)
+  const ref = doc(store, 'announcements', input.announcementId)
   const current = await getDoc(ref)
-  const batch = writeBatch(db)
-  batch.set(doc(db, 'announcements', input.announcementId, 'reads', input.uid), {
+  const batch = writeBatch(store)
+  batch.set(doc(store, 'announcements', input.announcementId, 'reads', input.uid), {
     readAt: new Date().toISOString(),
     signedAt: new Date().toISOString(),
     signature: input.signature,

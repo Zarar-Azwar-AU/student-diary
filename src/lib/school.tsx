@@ -2,6 +2,7 @@ import { collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, st
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { db } from './firebase'
+import { subscribePrime, type PrimeSnapshot } from './prime'
 import { diaryDay } from '../seed/bundle'
 import { useSession } from './session'
 import type {
@@ -82,6 +83,7 @@ export interface SchoolData {
 
 interface SchoolValue extends SchoolData {
   loading: boolean
+  refreshing: boolean
   error: string
   today: string
   notifications: WithId<NoticeDoc>[]
@@ -188,6 +190,86 @@ function fakeMarks(counts: { present: number; late: number; absent: number; excu
   return marks
 }
 
+function paintPrime(snap: PrimeSnapshot, today: string): Partial<SchoolData> | null {
+  const role = snap.profile.role
+  if (role === 'principal' && snap.summary) {
+    const summary = snap.summary as unknown as SchoolSummaryDoc
+    const rooms = Object.entries(summary.classes ?? {})
+    const meetingRows = Array.isArray(summary.meetings) ? summary.meetings : Object.values(summary.meetings ?? {})
+    const announcementRows = Array.isArray(summary.announcements) ? summary.announcements : Object.values(summary.announcements ?? {})
+    return {
+      stats: { students: summary.studentCount, guardians: summary.guardianCount, people: summary.studentCount + summary.guardianCount, inactive: 0 },
+      classes: rooms.map(([id, room]) => ({
+        id, schoolId: SCHOOL_ID, code: room.name, name: room.name, grade: '', section: '', room: '',
+        leadTeacherId: '', teacherIds: [], studentCount: room.today.present + room.today.late + room.today.absent + room.today.excused,
+      })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+      attendance: rooms.flatMap(([id, room]) => Object.entries(room.history ?? {}).map(([date, counts]) => ({
+        id: `${date}_${id}`, schoolId: SCHOOL_ID, classId: id, date, recordedBy: '', marks: fakeMarks(counts),
+      }))),
+      homework: [{
+        id: 'summary-homework', schoolId: SCHOOL_ID, classId: '', teacherId: '', subject: 'Summary', title: 'Summary',
+        instructions: '', dueAt: today, createdAt: today,
+        completeCount: summary.homeworkComplete, pendingCount: Math.max(0, summary.homeworkTotal - summary.homeworkComplete), flaggedCount: 0,
+      }],
+      meetings: meetingRows.map((meeting) => ({
+        id: meeting.id, schoolId: SCHOOL_ID, classId: '', title: meeting.title, studentId: '', parentId: '', teacherId: '',
+        scheduledBy: '', startsAt: today, endsAt: today, location: '', agenda: '', response: meeting.response as 'pending', updatedAt: today,
+      })),
+      announcements: announcementRows.map((item) => ({
+        id: item.id, schoolId: SCHOOL_ID, scope: 'school' as const, classId: null, title: item.title, body: '',
+        requiresAck: true, authorId: '', signedCount: item.signedCount, audienceCount: item.audienceCount, createdAt: today,
+      })),
+    }
+  }
+  if (role === 'teacher' && snap.summary) {
+    const classId = snap.profile.classIds[0] ?? ''
+    const board = snap.summary as unknown as ClassSummaryDoc
+    const homeworkItems = Array.isArray(board.homework) ? board.homework : Object.entries(board.homework ?? {}).map(([id, item]) => ({ id, ...item }))
+    const recent = board.recentNotes ? Object.values(board.recentNotes) : board.notes ?? []
+    return {
+      classes: [{ id: classId, schoolId: SCHOOL_ID, code: board.code, name: board.name, grade: '', section: '', room: board.room, leadTeacherId: '', teacherIds: [] }],
+      students: (board.roster ?? []).map((student) => ({ id: student.id, schoolId: SCHOOL_ID, studentCode: student.id, fullName: student.fullName, classId, rollNo: 0, parentUids: [], userId: null })),
+      attendance: board.marked ? [{ id: `${today}_${classId}`, schoolId: SCHOOL_ID, classId, date: today, marks: {}, recordedBy: '' }] : [],
+      homework: homeworkItems.map((item) => ({
+        id: item.id, schoolId: SCHOOL_ID, classId, teacherId: '', subject: item.subject, title: item.title,
+        instructions: '', dueAt: item.dueAt, createdAt: item.dueAt,
+        completeCount: item.completeCount, pendingCount: item.pendingCount, flaggedCount: item.flaggedCount,
+      })),
+      notes: recent.map((note) => ({ id: note.id, schoolId: SCHOOL_ID, studentId: '', classId, teacherId: '', subject: 'General', body: note.body, createdAt: note.createdAt })),
+    }
+  }
+  if (role === 'admin' && snap.summary) {
+    const school = snap.summary as { studentCount?: number; guardianCount?: number; peopleCount?: number; inactiveCount?: number }
+    return { stats: { students: school.studentCount ?? 0, guardians: school.guardianCount ?? 0, people: school.peopleCount ?? 0, inactive: school.inactiveCount ?? 0 } }
+  }
+  if ((role === 'student' || role === 'parent') && (snap.briefs.length || snap.cards.length)) {
+    const briefs = snap.briefs as unknown as (FamilyBrief & { id: string })[]
+    const cards = snap.cards as unknown as (DiaryCard & { id: string })[]
+    return {
+      students: briefs.map((brief) => ({
+        id: brief.studentId, schoolId: brief.schoolId, studentCode: brief.studentId, fullName: brief.fullName,
+        classId: brief.classId, rollNo: 0, parentUids: brief.parentUids, userId: null,
+      })),
+      classes: [...new Map(briefs.map((brief) => [brief.classId, {
+        id: brief.classId, schoolId: brief.schoolId, code: brief.className, name: brief.className, grade: '', section: '',
+        room: brief.room ?? '', leadTeacherId: '', teacherIds: [],
+      }])).values()],
+      notes: briefs.filter((brief) => brief.noteBody).map((brief) => ({
+        id: `brief-${brief.studentId}`, schoolId: brief.schoolId, studentId: brief.studentId, classId: brief.classId,
+        teacherId: '', subject: 'General', body: brief.noteBody ?? '', createdAt: brief.noteAt ?? '',
+      })),
+      homework: cards.map((card) => ({
+        id: card.homeworkId, schoolId: card.schoolId, classId: card.classId, teacherId: '', subject: card.subject,
+        title: card.title, instructions: '', dueAt: card.dueAt, hasImage: card.hasImage, createdAt: card.dueAt,
+      })),
+      submissions: cards.map((card) => ({
+        homeworkId: card.homeworkId, studentId: card.studentId, state: card.state, completedAt: card.state === 'complete' ? card.dueAt : null, flagReason: null,
+      })),
+    }
+  }
+  return null
+}
+
 function rows<T>(snap: { docs: { id: string; data: () => unknown }[] }): WithId<T>[] {
   return snap.docs.map((item) => ({ id: item.id, ...(item.data() as T) }))
 }
@@ -198,13 +280,28 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   const [tick, setTick] = useState(0)
   const [wantStudents, setWantStudents] = useState(false)
   const [loading, setLoading] = useState(() => !readDiaryCache(uid))
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [data, setData] = useState<SchoolData>(() => readDiaryCache(uid) ?? EMPTY)
   const [notifications, setNotifications] = useState<WithId<NoticeDoc>[]>([])
   const [hasMoreUsers, setHasMoreUsers] = useState(false)
   const [sliceErrors, setSliceErrors] = useState<string[]>([])
   const userCursor = useRef<QueryDocumentSnapshot | null>(null)
+  const painted = useRef(Boolean(readDiaryCache(uid)))
   const today = diaryDay()
+
+  useEffect(() => {
+    if (!uid || !profile) return
+    return subscribePrime((snap) => {
+      if (!snap || snap.uid !== uid) return
+      const patch = paintPrime(snap, today)
+      if (!patch) return
+      setData((current) => painted.current ? current : { ...current, ...patch })
+      painted.current = true
+      setLoading(false)
+      setRefreshing(true)
+    })
+  }, [uid, profile, today])
 
   useEffect(() => {
     if (!uid) return
@@ -230,7 +327,8 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     const homeworkLimit = role === 'principal' || role === 'admin' || path.startsWith('/homework') ? 24 : 8
     const listLimit = wide ? 40 : 8
     const cutoff = daysBefore(today, path.startsWith('/attendance') ? 21 : 16)
-    if (!readDiaryCache(uid)) setLoading(true)
+    if (!painted.current) setLoading(true)
+    setRefreshing(true)
     setError('')
 
     const run = async () => {
@@ -249,7 +347,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
         partial.classes = rooms.map(([id, room]) => ({
           id, schoolId: SCHOOL_ID, code: room.name, name: room.name, grade: '', section: '', room: '',
           leadTeacherId: '', teacherIds: [], studentCount: room.today.present + room.today.late + room.today.absent + room.today.excused,
-        }))
+        })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
         partial.attendance = rooms.flatMap(([id, room]) => Object.entries(room.history ?? {}).map(([date, counts]) => ({
           id: `${date}_${id}`, schoolId: SCHOOL_ID, classId: id, date, recordedBy: '',
           marks: fakeMarks(counts),
@@ -562,13 +660,16 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
         return next
       })
       performance.mark('diary:data')
+      painted.current = true
       setLoading(false)
+      setRefreshing(false)
     }
 
     void run().catch((reason: unknown) => {
       if (!cancel) {
         setError(reason instanceof Error ? reason.message : 'The diary could not be loaded.')
         setLoading(false)
+        setRefreshing(false)
       }
     })
     return () => { cancel = true }
@@ -604,10 +705,10 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   const ensureStudents = useCallback(() => setWantStudents(true), [])
 
   const value = useMemo<SchoolValue>(() => ({
-    loading, error, today, ...data, notifications, sliceErrors, hasMoreUsers,
+    loading, refreshing, error, today, ...data, notifications, sliceErrors, hasMoreUsers,
     refresh: () => setTick((value) => value + 1),
     loadMoreUsers, ensureStudents, insertHomework, patchSubmission,
-  }), [loading, error, today, data, notifications, sliceErrors, hasMoreUsers, loadMoreUsers, ensureStudents, insertHomework, patchSubmission])
+  }), [loading, refreshing, error, today, data, notifications, sliceErrors, hasMoreUsers, loadMoreUsers, ensureStudents, insertHomework, patchSubmission])
 
   return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>
 }
