@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Badge, Card, Field, inputClass, statusTone, useToast } from '../components/ui'
 import { completeHomework, createHomework, flagSubmission, sendMessage } from '../lib/actions'
+import { withTimeout, writeError } from '../lib/write'
 import { db } from '../lib/firebase'
 import { dueChip, subjectColor, when } from '../lib/format'
 import { useSchool } from '../lib/school'
@@ -75,8 +76,9 @@ function Composer() {
         if (form.title.trim().length < 3 || form.instructions.trim().length < 10 || !form.dueAt) { setError('Add a title, instructions, and a due time.'); return }
         const roster = school.students.filter((student) => student.classId === form.classId)
         const students = roster.map((student) => student.id)
+        setError('')
         setPosting(true)
-        void createHomework({ ...form, teacherId: uid ?? '', dueAt: new Date(form.dueAt).toISOString(), studentIds: students, roster: roster.map((student) => ({ id: student.id, parentUids: student.parentUids })), file })
+        void withTimeout(createHomework({ ...form, teacherId: uid ?? '', dueAt: new Date(form.dueAt).toISOString(), studentIds: students, roster: roster.map((student) => ({ id: student.id, parentUids: student.parentUids })), file }))
           .then((id) => {
             const dueAt = new Date(form.dueAt).toISOString()
             school.insertHomework({
@@ -88,7 +90,7 @@ function Composer() {
             setFile(null)
             if (fileInput.current) fileInput.current.value = ''
           })
-          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not post.'))
+          .catch((reason: unknown) => setError(writeError(reason)))
           .finally(() => setPosting(false))
       }}>
         <Field label="Class"><select className={inputClass} value={form.classId} onChange={(event) => setForm({ ...form, classId: event.target.value })}>{school.classes.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></Field>
@@ -117,17 +119,24 @@ export function HomeworkDetail() {
   const item = school.homework.find((row) => row.id === id)
   const studentId = profile?.role === 'student' ? profile.studentId ?? '' : params.get('student') || (profile?.role === 'parent' ? profile.childIds[0] ?? '' : '')
   const [messages, setMessages] = useState<{ id: string; authorId: string; body: string; createdAt: string }[]>([])
+  const [threadNote, setThreadNote] = useState('')
   const [photo, setPhoto] = useState<string | null>(null)
   const [body, setBody] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
   useEffect(() => {
     if (!id || !item?.hasImage) { setPhoto(null); return }
-    void getDoc(doc(db, 'homework', id, 'media', 'main')).then((snap) => setPhoto((snap.data()?.imageDataUrl as string | undefined) ?? null))
+    void getDoc(doc(db, 'homework', id, 'media', 'main')).then((snap) => setPhoto((snap.data()?.imageDataUrl as string | undefined) ?? null)).catch(() => setPhoto(null))
   }, [id, item?.hasImage])
   useEffect(() => {
     if (!id || !studentId) return
     return onSnapshot(query(collection(db, 'homework', id, 'threads', studentId, 'messages'), orderBy('createdAt')), (snap) => {
+      setThreadNote('')
       setMessages(snap.docs.map((row) => ({ id: row.id, ...(row.data() as { authorId: string; body: string; createdAt: string }) })))
-    }, () => setMessages([]))
+    }, () => {
+      setMessages([])
+      setThreadNote('This private thread is not available for this homework.')
+    })
   }, [id, studentId])
   if (!item) return <p>That homework item is not in the loaded diary.</p>
   const mine = school.submissions.find((row) => row.homeworkId === id && row.studentId === (profile?.studentId ?? ''))
@@ -145,11 +154,11 @@ export function HomeworkDetail() {
         {profile?.role === 'student' && mine?.state !== 'complete' ? (
           <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => {
             if (!profile.studentId) return
-            void completeHomework(id, profile.studentId).then(() => {
+            void withTimeout(completeHomework(id, profile.studentId)).then(() => {
               if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) void confetti({ particleCount: 90, spread: 70, origin: { y: 0.7 } })
               toast('Marked complete. Nice work.')
               school.patchSubmission({ homeworkId: id, studentId: profile.studentId ?? '', state: 'complete', completedAt: new Date().toISOString(), flagReason: null })
-            })
+            }).catch((reason: unknown) => toast(writeError(reason)))
           }}>Mark complete</button>
         ) : null}
         {(profile?.role === 'teacher' || profile?.role === 'principal') ? (
@@ -157,7 +166,7 @@ export function HomeworkDetail() {
             <h2 className="mb-2 font-semibold">Submissions</h2>
             {school.students.filter((student) => student.classId === item.classId).map((student) => {
               const sub = school.submissions.find((row) => row.homeworkId === id && row.studentId === student.id)
-              return <div key={student.id} className="flex flex-wrap items-center justify-between gap-2 py-1 text-sm"><span>{student.fullName}</span><span className="flex items-center gap-2"><Badge tone={statusTone(sub?.state)}>{sub?.state ?? 'pending'}</Badge>{profile?.role === 'teacher' && sub?.state !== 'flagged' ? <button type="button" className="font-semibold text-[var(--warning)]" onClick={() => void flagSubmission(id, student.id, 'Needs a closer look').then(() => { toast('Flagged for follow-up.'); school.refresh() })}>Flag</button> : null}{sub?.flagReason ? <span className="text-xs text-[var(--warning)]">{sub.flagReason}</span> : null}<Link to={`/homework/${id}?student=${student.id}`}>Thread</Link></span></div>
+              return <div key={student.id} className="flex flex-wrap items-center justify-between gap-2 py-1 text-sm"><span>{student.fullName}</span><span className="flex items-center gap-2"><Badge tone={statusTone(sub?.state)}>{sub?.state ?? 'pending'}</Badge>{profile?.role === 'teacher' && sub?.state !== 'flagged' ? <button type="button" className="font-semibold text-[var(--warning)]" onClick={() => void withTimeout(flagSubmission(id, student.id, 'Needs a closer look')).then(() => { toast('Flagged for follow-up.'); school.refresh() }).catch((reason: unknown) => toast(writeError(reason)))}>Flag</button> : null}{sub?.flagReason ? <span className="text-xs text-[var(--warning)]">{sub.flagReason}</span> : null}<Link to={`/homework/${id}?student=${student.id}`}>Thread</Link></span></div>
             })}
           </Card>
         ) : null}
@@ -165,6 +174,7 @@ export function HomeworkDetail() {
       <Card>
         <h2 className="font-semibold">Private Q&A</h2>
         <p className="text-xs text-[var(--muted)]">Visible only to this student, their teacher, and linked parents.</p>
+        {threadNote ? <p className="mt-2 text-sm text-[var(--danger)]" role="alert">{threadNote}</p> : null}
         <div className="mt-3 space-y-2">
           {messages.map((message) => (
             <article key={message.id} className={`rounded-xl border p-3 ${message.authorId === item.teacherId ? 'border-l-4 border-l-[var(--teal)]' : 'border-[var(--border)]'}`}>
@@ -176,19 +186,22 @@ export function HomeworkDetail() {
         {profile?.role === 'student' || (profile?.role === 'teacher' && studentId) ? (
           <form className="mt-3 space-y-2" onSubmit={(event) => {
             event.preventDefault()
-            if (body.trim().length < 2 || !uid || !item) return
+            if (body.trim().length < 2 || !uid || !item) { setSendError('Write a short message first.'); return }
             const student = school.students.find((row) => row.id === studentId)
-            const notifyUid = profile?.role === 'student' ? item.teacherId : (student?.userId || student?.parentUids[0] || '')
+            const notifyUid = profile?.role === 'student' ? item.teacherId : (student?.userId || student?.parentUids.find(Boolean) || '')
             const title = profile?.role === 'student' ? `Question from ${profile.displayName}` : `${profile?.displayName ?? 'Teacher'} replied`
-            if (!notifyUid) return
-            void sendMessage({
+            if (!notifyUid) { setSendError('There is no one to notify on this thread yet.'); return }
+            setSendError('')
+            setSending(true)
+            void withTimeout(sendMessage({
               homeworkId: id, studentId, authorId: uid, body: body.trim(), classId: item.classId, notifyUid, title,
               href: `/homework/${id}?student=${studentId}`,
               kind: profile?.role === 'student' ? 'question' : undefined,
-            }).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') })
+            })).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') }).catch((reason: unknown) => setSendError(writeError(reason))).finally(() => setSending(false))
           }}>
             <textarea className={inputClass} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white">Send</button>
+            {sendError ? <p className="text-sm text-[var(--danger)]" role="alert">{sendError}</p> : null}
+            <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-60" disabled={sending}>{sending ? 'Sending…' : 'Send'}</button>
           </form>
         ) : null}
       </Card>

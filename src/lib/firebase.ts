@@ -9,7 +9,7 @@ export { app, auth, useEmulators } from './firebaseAuth'
 function productionTransport() {
   const chosen = import.meta.env.VITE_FIRESTORE_TRANSPORT
   if (chosen === 'default' || chosen === 'auto' || chosen === 'long-polling') return chosen
-  return 'long-polling'
+  return 'default'
 }
 
 function openFirestore(): Firestore {

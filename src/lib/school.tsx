@@ -120,10 +120,10 @@ function screenOf(path: string) {
 function slicesFor(path: string, role: Role) {
   const screen = screenOf(path)
   if (screen === 'inbox') return [] as const
-  if (screen === 'import') return ['classes'] as const
+  if (screen === 'import') return ['classes', 'students'] as const
   if (screen === 'admin') return ['users', 'students', 'classes', 'audit', 'meta'] as const
   if (screen === 'notes') return ['notes', 'kudos', 'students', 'classes'] as const
-  if (screen === 'circulars') return ['announcements', 'reads', 'classes'] as const
+  if (screen === 'circulars') return ['announcements', 'reads', 'classes', 'users', 'students'] as const
   if (screen === 'meetings') return ['meetings', 'students', 'classes'] as const
   if (screen === 'attendance') return role === 'parent' || role === 'student' ? ['marks', 'students', 'classes'] as const : ['attendance', 'students', 'classes'] as const
   if (screen === 'homework' || screen === 'homework-detail') {
@@ -323,7 +323,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     if (wantStudents) need.add('students')
     const classIds = role === 'parent' ? profile.childClassIds : profile.classIds
     const ownIds = role === 'student' ? [profile.studentId ?? ''].filter(Boolean) : role === 'parent' ? profile.childIds : []
-    const wide = path.startsWith('/homework') || path.startsWith('/attendance') || path.startsWith('/notes') || path.startsWith('/admin')
+    const wide = path.startsWith('/homework') || path.startsWith('/attendance') || path.startsWith('/notes') || path.startsWith('/admin') || path.startsWith('/meetings') || path.startsWith('/import') || path.startsWith('/circulars')
     const homeworkLimit = role === 'principal' || role === 'admin' || path.startsWith('/homework') ? 24 : 8
     const listLimit = wide ? 40 : 8
     const cutoff = daysBefore(today, path.startsWith('/attendance') ? 21 : 16)
@@ -431,7 +431,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
         } else if (role === 'teacher' && classIds.length) {
           partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where('classId', classIds.length === 1 ? '==' : 'in', classIds.length === 1 ? classIds[0] : classIds.slice(0, 10)), limit(40))))
         } else {
-          partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where('schoolId', '==', SCHOOL_ID), orderBy('fullName'), limit(wide ? 40 : 1))))
+          partial.students = await rows<StudentDoc>(await getDocs(query(collection(db, 'students'), where('schoolId', '==', SCHOOL_ID), orderBy('fullName'), limit(wide ? 80 : 1))))
         }
       })())
 
@@ -596,9 +596,10 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       })())
 
       if (need.has('users')) jobs.push((async () => {
-        const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID), orderBy('displayName'), limit(PAGE)))
+        const userLimit = path.startsWith('/admin') || path.startsWith('/circulars') ? 200 : PAGE
+        const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID), orderBy('displayName'), limit(userLimit)))
         userCursor.current = snap.docs.at(-1) ?? null
-        if (!cancel) setHasMoreUsers(snap.size === PAGE)
+        if (!cancel) setHasMoreUsers(snap.size === userLimit)
         partial.users = await rows<UserProfile>(snap)
       })())
 

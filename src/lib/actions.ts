@@ -266,11 +266,12 @@ export async function acknowledge(input: { announcementId: string; uid: string; 
   await batch.commit()
 }
 
-export async function respondMeeting(id: string, response: 'accepted' | 'declined', principalId: string) {
+export async function respondMeeting(id: string, response: 'accepted' | 'declined', schedulerId: string) {
   await updateDoc(doc(db, 'meetings', id), { response, updatedAt: new Date().toISOString() })
   await addDoc(collection(db, 'notifications'), {
     schoolId: SCHOOL_ID,
-    uid: principalId,
+    uid: schedulerId,
+    meetingId: id,
     priority: 'action',
     title: `Meeting ${response}`,
     body: `A parent ${response} a meeting. ${SIMULATED}`,
@@ -314,9 +315,10 @@ export async function createKudos(data: Record<string, unknown>) {
 
 export async function createAnnouncement(data: Record<string, unknown>) {
   const ref = doc(collection(db, 'announcements'))
-  await setDoc(ref, { schoolId: SCHOOL_ID, signedCount: 0, audienceCount: 0, createdAt: new Date().toISOString(), ...data })
+  const audienceCount = typeof data.audienceCount === 'number' ? data.audienceCount : 0
+  await setDoc(ref, { schoolId: SCHOOL_ID, createdAt: new Date().toISOString(), ...data, signedCount: 0, audienceCount })
   await updateDoc(doc(db, 'schoolSummary', SCHOOL_ID), {
-    [`announcements.${ref.id}`]: { id: ref.id, title: String(data.title ?? 'Circular'), signedCount: 0, audienceCount: 0 },
+    [`announcements.${ref.id}`]: { id: ref.id, title: String(data.title ?? 'Circular'), signedCount: 0, audienceCount },
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined)
   return ref.id

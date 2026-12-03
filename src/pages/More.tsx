@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { acknowledge, audit, createAnnouncement, createKudos, createMeeting, createNote, markRead, notifyMany, respondMeeting } from '../lib/actions'
+import { withTimeout, writeError } from '../lib/write'
 import { when } from '../lib/format'
 import { db } from '../lib/firebase'
 import { useSchool } from '../lib/school'
@@ -47,6 +48,8 @@ export function Circulars() {
   const [open, setOpen] = useState<string | null>(null)
   const [name, setName] = useState(profile?.displayName ?? '')
   const [checked, setChecked] = useState(false)
+  const [signError, setSignError] = useState('')
+  const [signing, setSigning] = useState(false)
   const visible = school.announcements.filter((item) => item.scope === 'school' || profile?.classIds.includes(item.classId ?? '') || profile?.childClassIds.includes(item.classId ?? '') || profile?.role === 'principal' || profile?.role === 'admin')
   const parents = Math.max(1, school.users.filter((user) => user.role === 'parent').length || school.reads.filter((read) => read.announcementId === 'ann_trip').length + 1)
   return (
@@ -55,7 +58,8 @@ export function Circulars() {
       {(profile?.role === 'principal' || profile?.role === 'teacher') ? <AnnouncementForm /> : null}
       {visible.map((item) => {
         const mine = school.reads.find((read) => read.announcementId === item.id && read.uid === uid)
-        const signed = school.reads.filter((read) => read.announcementId === item.id && read.signedAt).length
+        const signed = item.signedCount ?? school.reads.filter((read) => read.announcementId === item.id && read.signedAt).length
+        const audience = item.audienceCount || parents
         return (
           <Card key={item.id}>
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -65,8 +69,8 @@ export function Circulars() {
               </div>
               {item.requiresAck ? <Badge tone={mine?.signedAt ? 'ok' : 'warn'}>{mine?.signedAt ? 'Signed' : 'Action needed'}</Badge> : <Badge>FYI</Badge>}
             </div>
-            {(profile?.role === 'principal' || profile?.role === 'admin') ? <p className="mt-2 text-sm text-[var(--muted)]">{signed} / {parents} guardians acknowledged · {item.createdAt.slice(0, 10)}</p> : <p className="mt-2 text-xs text-[var(--muted)]">{item.createdAt.slice(0, 10)}</p>}
-            {(profile?.role === 'principal' || profile?.role === 'admin') ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--teal)]" style={{ width: `${Math.min(100, (signed / parents) * 100)}%` }} /></div> : null}
+            {(profile?.role === 'principal' || profile?.role === 'admin') ? <p className="mt-2 text-sm text-[var(--muted)]">{signed} / {audience} guardians acknowledged · {item.createdAt.slice(0, 10)}</p> : <p className="mt-2 text-xs text-[var(--muted)]">{item.createdAt.slice(0, 10)}</p>}
+            {(profile?.role === 'principal' || profile?.role === 'admin') ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--teal)]" style={{ width: `${Math.min(100, (signed / audience) * 100)}%` }} /></div> : null}
             {profile?.role === 'parent' && item.requiresAck && !mine?.signedAt ? <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => setOpen(item.id)}>Acknowledge & sign</button> : null}
           </Card>
         )
@@ -77,10 +81,13 @@ export function Circulars() {
           <label className="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I have read this notice and I am the linked guardian.</label>
           <SignPad />
           <Field label="Type your full name"><input className={inputClass} value={name} onChange={(event) => setName(event.target.value)} /></Field>
-          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-50" disabled={!checked || name.trim().length < 3} onClick={() => {
-            if (!uid) return
-            void acknowledge({ announcementId: open, uid, studentId: profile?.childIds[0] ?? null, signature: name.trim() }).then(() => { toast('Signed. The receipt is stored in the diary.'); setOpen(null); school.refresh() })
-          }}>Confirm signature</button>
+          {signError ? <p className="mt-2 text-sm text-[var(--danger)]" role="alert">{signError}</p> : null}
+          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-50" disabled={!checked || name.trim().length < 3 || signing} onClick={() => {
+            if (!uid || !open) return
+            setSignError('')
+            setSigning(true)
+            void withTimeout(acknowledge({ announcementId: open, uid, studentId: profile?.childIds[0] ?? null, signature: name.trim() })).then(() => { toast('Signed. The receipt is stored in the diary.'); setOpen(null); school.refresh() }).catch((reason: unknown) => setSignError(writeError(reason))).finally(() => setSigning(false))
+          }}>{signing ? 'Saving…' : 'Confirm signature'}</button>
         </Modal>
       ) : null}
     </div>
@@ -94,28 +101,37 @@ function AnnouncementForm() {
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [requiresAck, setRequiresAck] = useState(profile?.role === 'principal')
+  const [error, setError] = useState('')
+  const [posting, setPosting] = useState(false)
   return (
     <Card>
       <h2 className="font-semibold">Publish</h2>
       <form className="mt-2 grid gap-2" onSubmit={(event) => {
         event.preventDefault()
-        if (title.trim().length < 3 || body.trim().length < 10 || !uid) return
+        if (!uid) return
+        if (title.trim().length < 3) { setError('Use a title of at least 3 characters.'); return }
+        if (body.trim().length < 10) { setError('Write a notice of at least 10 characters.'); return }
         const scope = profile?.role === 'teacher' ? 'class' : 'school'
         const classId = profile?.role === 'teacher' ? profile.classIds[0] : null
         const parentIds = scope === 'school'
           ? school.users.filter((user) => user.role === 'parent').map((user) => user.id)
-          : [...new Set(school.students.filter((student) => student.classId === classId).flatMap((student) => student.parentUids))]
+          : [...new Set(school.students.filter((student) => student.classId === classId).flatMap((student) => student.parentUids.filter(Boolean)))]
+        if (parentIds.length === 0 && school.loading) { setError('Guardians are still loading. Wait a moment, then publish.'); return }
+        if (parentIds.length === 0) { setError('No guardians are loaded, so this circular cannot notify families yet.'); return }
         const published = title.trim()
-        void createAnnouncement({
-          scope, classId, title: published, body, requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid,
+        setError('')
+        setPosting(true)
+        void withTimeout(createAnnouncement({
+          scope, classId, title: published, body: body.trim(), requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid, audienceCount: parentIds.length,
         }).then((announcementId) => notifyMany(parentIds.map((parentUid) => ({
           uid: parentUid, classId, kind: 'circular' as const, priority: requiresAck ? 'action' : 'fyi', title: `Circular: ${published}`, body: 'A new circular is in the diary.', href: '/circulars',
-        }))).then(() => announcementId)).then((announcementId) => audit(uid, 'circular.publish', published, { classId: scope === 'class' ? classId : null, announcementId })).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() })
+        }))).then(() => announcementId)).then((announcementId) => audit(uid, 'circular.publish', published, { classId: scope === 'class' ? classId : null, announcementId }))).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setPosting(false))
       }}>
         <input className={inputClass} placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
         <textarea className={inputClass} placeholder="Notice" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Notice" />
         {profile?.role === 'principal' ? <label className="text-sm"><input type="checkbox" checked={requiresAck} onChange={(event) => setRequiresAck(event.target.checked)} /> Ask guardians to acknowledge</label> : null}
-        <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white" type="submit">Publish</button>
+        {error ? <p className="text-sm text-[var(--danger)]" role="alert">{error}</p> : null}
+        <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white disabled:opacity-60" type="submit" disabled={posting}>{posting ? 'Publishing…' : 'Publish'}</button>
       </form>
     </Card>
   )
@@ -126,11 +142,14 @@ export function Meetings() {
   const { profile, uid } = useSession()
   const toast = useToast()
   const [title, setTitle] = useState('Parent check-in')
-  const [studentId, setStudentId] = useState(school.students[0]?.id ?? '')
+  const [studentId, setStudentId] = useState('')
   const [date, setDate] = useState('')
   const [time, setTime] = useState('15:00')
   const [location, setLocation] = useState('Room 104')
   const [teacherId, setTeacherId] = useState('')
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+  const [replying, setReplying] = useState('')
   return (
     <div className="space-y-4">
       <h1 className="text-3xl font-bold text-[var(--navy)]">Meetings</h1>
@@ -145,8 +164,8 @@ export function Meetings() {
           </div>
           {profile?.role === 'parent' ? (
             <div className="mt-3 flex gap-2">
-              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'accepted', meeting.scheduledBy).then(() => { toast('Accepted. No email was sent.'); school.refresh() })}>Accept</button>
-              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger-fill)] px-3 font-semibold text-white" onClick={() => void respondMeeting(meeting.id, 'declined', meeting.scheduledBy).then(() => { toast('Declined. No email was sent.'); school.refresh() })}>Decline</button>
+              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-3 font-semibold text-white disabled:opacity-60" disabled={replying === meeting.id} onClick={() => { setReplying(meeting.id); void withTimeout(respondMeeting(meeting.id, 'accepted', meeting.scheduledBy)).then(() => { toast('Accepted. No email was sent.'); school.refresh() }).catch((reason: unknown) => toast(writeError(reason))).finally(() => setReplying('')) }}>Accept</button>
+              <button type="button" className="min-h-11 rounded-[10px] bg-[var(--danger-fill)] px-3 font-semibold text-white disabled:opacity-60" disabled={replying === meeting.id} onClick={() => { setReplying(meeting.id); void withTimeout(respondMeeting(meeting.id, 'declined', meeting.scheduledBy)).then(() => { toast('Declined. No email was sent.'); school.refresh() }).catch((reason: unknown) => toast(writeError(reason))).finally(() => setReplying('')) }}>Decline</button>
             </div>
           ) : null}
         </Card>
@@ -156,17 +175,24 @@ export function Meetings() {
           <h2 className="font-semibold">Schedule</h2>
           <form className="mt-2 grid gap-2" onSubmit={(event) => {
             event.preventDefault()
-            const student = school.students.find((item) => item.id === studentId)
-            if (!student || !uid) return
-            const parentId = student.parentUids[0]
+            if (!uid) return
+            if (school.loading && school.students.length === 0) { setError('The class list is still loading.'); return }
+            const chosenId = studentId || school.students[0]?.id || ''
+            const student = school.students.find((item) => item.id === chosenId)
+            if (!student) { setError('Choose a student.'); return }
+            const parentId = student.parentUids.find((id) => Boolean(id))
+            if (!parentId) { setError('That student has no guardian yet, so the invitation cannot be sent.'); return }
             const room = school.classes.find((item) => item.id === student.classId)
             const teacher = teacherId || (profile.role === 'teacher' ? uid : room?.leadTeacherId ?? '')
-            if (!date || !time || !location || !teacher) return
+            if (!date || !time || !location || !teacher) { setError('Add a date, time, place, and teacher.'); return }
+            if (title.trim().length < 3) { setError('Use a title of at least 3 characters.'); return }
             const start = new Date(`${date}T${time}:00`).toISOString()
-            void createMeeting({
-              classId: student.classId, title, studentId, parentId, teacherId: teacher, scheduledBy: uid,
+            setError('')
+            setSending(true)
+            void withTimeout(createMeeting({
+              classId: student.classId, title: title.trim(), studentId: student.id, parentId, teacherId: teacher, scheduledBy: uid,
               startsAt: start, endsAt: start, location, agenda: 'A short check-in.',
-            }).then(() => notifyMany([{ uid: parentId, classId: student.classId, kind: 'meeting', priority: 'action', title: `Meeting: ${title.trim()}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])).then(() => audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id })).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() })
+            }).then(() => notifyMany([{ uid: parentId, classId: student.classId, kind: 'meeting', priority: 'action', title: `Meeting: ${title.trim()}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])).then(() => audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id }))).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setSending(false))
           }}>
             <input className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
             <select className={inputClass} value={studentId} onChange={(event) => setStudentId(event.target.value)} aria-label="Student">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>
@@ -177,7 +203,8 @@ export function Meetings() {
               <option value="">Class teacher</option>
               {uniquePeople(school.users.filter((user) => user.role === 'teacher')).map((user) => <option key={user.id} value={user.id}>{user.displayName}</option>)}
             </select>
-            <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white" type="submit">Send invitation</button>
+            {error ? <p className="text-sm text-[var(--danger)]" role="alert">{error}</p> : null}
+            <button className="min-h-11 rounded-[10px] bg-[var(--fill)] font-semibold text-white disabled:opacity-60" type="submit" disabled={sending || (school.loading && school.students.length === 0)}>{sending ? 'Sending…' : 'Send invitation'}</button>
           </form>
         </Card>
       ) : null}
@@ -193,6 +220,8 @@ export function Notes() {
   const [studentId, setStudentId] = useState(params.get('student') || school.students[0]?.id || 'stu_saad')
   const [starStudentId, setStarStudentId] = useState(params.get('student') || school.students[0]?.id || 'stu_saad')
   const [body, setBody] = useState('')
+  const [noteError, setNoteError] = useState('')
+  const [savingNote, setSavingNote] = useState(false)
   const [category, setCategory] = useState<'Helpful' | 'Creative' | 'Leadership' | 'Kindness'>('Helpful')
   const visible = params.get('student') ? school.notes.filter((note) => note.studentId === params.get('student')) : school.notes
   return (
@@ -205,19 +234,24 @@ export function Notes() {
           <h2 className="font-semibold">Add a note or a star</h2>
           <form className="mt-2 grid gap-2" onSubmit={(event) => {
             event.preventDefault()
-            const student = school.students.find((item) => item.id === studentId)
-            if (!student || !uid || body.trim().length < 10) return
-            void createNote({ studentId, classId: student.classId, teacherId: uid, subject: 'General', body }).then(() => audit(uid, 'note.save', student.fullName, { classId: student.classId, studentId: student.id })).then(() => { toast('Note saved.'); setBody(''); school.refresh() })
+            const student = school.students.find((item) => item.id === studentId) ?? school.students[0]
+            if (!uid) return
+            if (!student) { setNoteError('Choose a student.'); return }
+            if (body.trim().length < 10) { setNoteError('Write a note of at least 10 characters.'); return }
+            setNoteError('')
+            setSavingNote(true)
+            void withTimeout(createNote({ studentId: student.id, classId: student.classId, teacherId: uid, subject: 'General', body: body.trim() }).then(() => audit(uid, 'note.save', student.fullName, { classId: student.classId, studentId: student.id }))).then(() => { toast('Note saved.'); setBody(''); school.refresh() }).catch((reason: unknown) => setNoteError(writeError(reason))).finally(() => setSavingNote(false))
           }}>
             <select className={inputClass} value={studentId} onChange={(event) => setStudentId(event.target.value)} aria-label="Student">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>
             <textarea className={inputClass} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Note" />
-            <button className="min-h-11 rounded-[10px] border border-[var(--border)] font-semibold" type="submit">Save note</button>
+            {noteError ? <p className="text-sm text-[var(--danger)]" role="alert">{noteError}</p> : null}
+            <button className="min-h-11 rounded-[10px] border border-[var(--border)] font-semibold disabled:opacity-60" type="submit" disabled={savingNote}>{savingNote ? 'Saving…' : 'Save note'}</button>
           </form>
           <form className="mt-3 flex flex-wrap gap-2" onSubmit={(event) => {
             event.preventDefault()
             const student = school.students.find((item) => item.id === starStudentId)
             if (!student || !uid) return
-            void createKudos({ studentId: starStudentId, classId: student.classId, teacherId: uid, category, note: 'A positive moment today.' }).then(() => audit(uid, 'kudos.save', student.fullName, { classId: student.classId, studentId: student.id })).then(() => { toast('Star given. Positive only.'); school.refresh() })
+            void withTimeout(createKudos({ studentId: starStudentId, classId: student.classId, teacherId: uid, category, note: 'A positive moment today.' }).then(() => audit(uid, 'kudos.save', student.fullName, { classId: student.classId, studentId: student.id }))).then(() => { toast('Star given. Positive only.'); school.refresh() }).catch((reason: unknown) => toast(writeError(reason)))
           }}>
             <select className={inputClass} value={starStudentId} onChange={(event) => setStarStudentId(event.target.value)} aria-label="Student for star">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>
             <select className={inputClass} value={category} onChange={(event) => setCategory(event.target.value as typeof category)} aria-label="Star category">{['Helpful', 'Creative', 'Leadership', 'Kindness'].map((item) => <option key={item}>{item}</option>)}</select>
@@ -284,7 +318,7 @@ export function AdminPage() {
     if (!teacherId && teachers[0]) setTeacherId(teachers[0].id)
     if (!classId && school.classes[0]) setClassId(school.classes[0].id)
   }, [parentId, studentId, teacherId, classId, parents, school.students, teachers, school.classes])
-  const fail = (reason: unknown) => toast(reason instanceof Error ? reason.message : 'That change was not saved.')
+  const fail = (reason: unknown) => toast(writeError(reason))
   const [year, setYear] = useState('2026–27')
   const [term, setTerm] = useState('Term 2')
   const people = school.users.filter((user) => user.displayName.toLowerCase().includes(q.toLowerCase()) || user.email.toLowerCase().includes(q.toLowerCase()))
@@ -304,7 +338,7 @@ export function AdminPage() {
                 {user.childIds.length ? <p className="text-xs">Children: {user.childIds.map((id) => school.students.find((student) => student.id === id)?.fullName ?? id).join(', ')}</p> : null}
                 {user.classIds.length ? <p className="text-xs">Classes: {user.classIds.join(', ')}</p> : null}
               </div>
-              <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 text-sm font-semibold" onClick={() => void updateDoc(doc(db, 'users', user.id), { active: !user.active }).then(() => { toast(user.active ? 'Account deactivated.' : 'Account active.'); school.refresh() })}>{user.active ? 'Deactivate' : 'Activate'}</button>
+              <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 text-sm font-semibold" onClick={() => void withTimeout(updateDoc(doc(db, 'users', user.id), { active: !user.active })).then(() => { toast(user.active ? 'Account deactivated.' : 'Account active.'); school.refresh() }).catch(fail)}>{user.active ? 'Deactivate' : 'Activate'}</button>
             </div>
           </Card>
         ))}
@@ -326,9 +360,9 @@ export function AdminPage() {
             const parent = school.users.find((user) => user.id === parentId)
             const student = school.students.find((item) => item.id === studentId)
             if (!parent || !student || !uid) return
-            void updateDoc(doc(db, 'users', parent.id), { childIds: arrayUnion(student.id), childClassIds: arrayUnion(student.classId) })
+            void withTimeout(updateDoc(doc(db, 'users', parent.id), { childIds: arrayUnion(student.id), childClassIds: arrayUnion(student.classId) })
               .then(() => updateDoc(doc(db, 'students', student.id), { parentUids: arrayUnion(parent.id) }))
-              .then(() => audit(uid, 'guardian.link', `Linked ${parent.displayName} to ${student.fullName}`, { studentId: student.id, parentUid: parent.id }))
+              .then(() => audit(uid, 'guardian.link', `Linked ${parent.displayName} to ${student.fullName}`, { studentId: student.id, parentUid: parent.id })))
               .then(() => { toast('Guardian linked.'); school.refresh() })
               .catch(fail)
           }}>Link</button>
@@ -346,9 +380,9 @@ export function AdminPage() {
             if (!teacher || !room || !uid) return
             const classUpdate: { teacherIds: ReturnType<typeof arrayUnion>; leadTeacherId?: string } = { teacherIds: arrayUnion(teacher.id) }
             if (asLead) classUpdate.leadTeacherId = teacher.id
-            void updateDoc(doc(db, 'users', teacher.id), { classIds: arrayUnion(room.id) })
+            void withTimeout(updateDoc(doc(db, 'users', teacher.id), { classIds: arrayUnion(room.id) })
               .then(() => updateDoc(doc(db, 'classes', room.id), classUpdate))
-              .then(() => audit(uid, 'teacher.assign', `Assigned ${teacher.displayName} to ${room.name}`, { classId: room.id, teacherUid: teacher.id }))
+              .then(() => audit(uid, 'teacher.assign', `Assigned ${teacher.displayName} to ${room.name}`, { classId: room.id, teacherUid: teacher.id })))
               .then(() => { toast(asLead ? 'Teacher assigned as lead.' : 'Teacher assigned.'); school.refresh() })
               .catch(fail)
           }}>Assign</button>
@@ -361,8 +395,8 @@ export function AdminPage() {
           <input className={inputClass} value={term} onChange={(event) => setTerm(event.target.value)} aria-label="Term" />
           <button type="button" className="min-h-11 rounded-[10px] border font-semibold" onClick={() => {
             if (!uid) return
-            void setDoc(doc(db, 'schools', 'oakridge'), { name: 'Oakridge Academy', academicYear: year, term, city: 'Lahore' }, { merge: true })
-              .then(() => audit(uid, 'school.settings', 'Updated the school year.'))
+            void withTimeout(setDoc(doc(db, 'schools', 'oakridge'), { name: 'Oakridge Academy', academicYear: year, term, city: 'Lahore' }, { merge: true })
+              .then(() => audit(uid, 'school.settings', 'Updated the school year.')))
               .then(() => toast('School settings saved.'))
               .catch(fail)
           }}>Save settings</button>

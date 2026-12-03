@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
-import { initializeApp, getApp } from 'firebase/app'
-import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from 'firebase/auth'
+import { deleteApp, initializeApp, getApp } from 'firebase/app'
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signInWithEmailAndPassword } from 'firebase/auth'
 import { doc, increment, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 import { audit } from '../lib/actions'
 import { db } from '../lib/firebase'
 import { useSchool } from '../lib/school'
 import { useSession } from '../lib/session'
 import { SIMULATED } from '../lib/types'
+import { withTimeout, writeError } from '../lib/write'
 import { Card, useToast } from '../components/ui'
 
 const TEMPLATES = ['classes', 'teachers', 'students', 'parents', 'attendance'] as const
@@ -32,6 +33,7 @@ export function ImportWizard() {
   const [createLogins, setCreateLogins] = useState(false)
   const [progress, setProgress] = useState(0)
   const [fileError, setFileError] = useState('')
+  const [importing, setImporting] = useState(false)
 
   async function download(kind: 'csv' | 'xlsx') {
     const columns = [...REQUIRED[type], type === 'classes' ? 'room' : type === 'students' ? 'roll_no' : 'note'].filter(Boolean)
@@ -120,7 +122,7 @@ export function ImportWizard() {
   }, [rows, map, type, school.classes, school.students])
 
   async function commit() {
-    if (!uid) return
+    if (!uid || importing) return
     const valid = rows.filter((_, index) => preview[index]?.valid)
     if (valid.length === 0) { toast('Nothing valid to import.'); return }
     if (type === 'attendance') {
@@ -128,66 +130,94 @@ export function ImportWizard() {
       setStep(3)
       return
     }
+    setImporting(true)
+    setFileError('')
     setProgress(8)
-    const batch = writeBatch(db)
-    let count = 0
-    for (const row of valid) {
-      const value = (field: string) => String(row[map[field] || field] ?? '').trim()
-      if (type === 'classes') {
-        const code = value('class_code')
-        const id = `class_${code.toLowerCase().replace(/[^a-z0-9]+/g, '')}`
-        const teacher = school.users.find((user) => user.email.toLowerCase() === String(row.class_teacher_email ?? '').trim().toLowerCase())
-        batch.set(doc(db, 'classes', id), { schoolId: 'oakridge', code, name: `Grade ${code}`, grade: value('grade'), section: value('section'), room: value('room') || 'TBD', leadTeacherId: teacher?.id ?? '', teacherIds: teacher ? [teacher.id] : [], importBatch: true })
-        count += 1
-      } else if (type === 'students') {
-        const room = school.classes.find((item) => item.code === value('class_code'))
-        batch.set(doc(db, 'students', value('student_id')), { schoolId: 'oakridge', studentCode: value('student_id'), fullName: value('full_name'), classId: room?.id ?? '', rollNo: Number(value('roll_no') || 0), parentUids: [], userId: null, importBatch: true })
-        count += 1
-      }
-    }
-    if (type === 'classes' || type === 'students') {
-      await batch.commit()
-      await updateDoc(doc(db, 'schoolSummary', 'oakridge'), type === 'classes' ? { classCount: increment(count) } : { studentCount: increment(count) }).catch(() => undefined)
-    }
-    if (type === 'teachers' || type === 'parents') {
-      for (const row of valid) {
-        const value = (field: string) => String(row[map[field] || field] ?? '').trim()
-        const email = value(type === 'teachers' ? 'teacher_email' : 'parent_email')
-        let id = `import_${email.replace(/[^a-z0-9]+/gi, '_')}`
-        if (createLogins) {
-          try {
-            const secondary = initializeApp(getApp().options, `import-${Date.now()}-${count}`)
-            const secondaryAuth = getAuth(secondary)
-            if (import.meta.env.VITE_USE_EMULATORS === 'true') connectAuthEmulator(secondaryAuth, 'http://127.0.0.1:9099', { disableWarnings: true })
-            const cred = await createUserWithEmailAndPassword(secondaryAuth, email, 'OakridgeDemo!26')
-            id = cred.user.uid
-          } catch { /* keep the placeholder id when the login already exists */ }
-        }
-        const codes = String(row.class_codes ?? '').split(';').map((item) => item.trim()).filter(Boolean)
-        const classIds = codes.map((code) => school.classes.find((room) => room.code === code)?.id).filter((item): item is string => Boolean(item))
-        const childCodes = value('student_ids').split(';').map((item) => item.trim()).filter(Boolean)
-        const children = childCodes.map((code) => school.students.find((student) => student.studentCode === code || student.id === code)).filter((item): item is NonNullable<typeof item> => Boolean(item))
-        await setDoc(doc(db, 'users', id), {
-          email, displayName: value('full_name'), role: type === 'teachers' ? 'teacher' : 'parent', initials: 'IM', color: '#2563EB', schoolId: 'oakridge', active: true,
-          classIds, childIds: children.map((student) => student.id), childClassIds: [...new Set(children.map((student) => student.classId))], studentId: null, phone: null,
-        })
-        if (type === 'parents') {
-          for (const student of children) await updateDoc(doc(db, 'students', student.id), { parentUids: [...new Set([...student.parentUids, id])] })
-        }
-        if (type === 'teachers') {
-          for (const roomId of classIds) {
-            const room = school.classes.find((item) => item.id === roomId)
-            if (room) await updateDoc(doc(db, 'classes', room.id), { leadTeacherId: id, teacherIds: [...new Set([...room.teacherIds, id])] })
+    const skipped: string[] = []
+    try {
+      await withTimeout((async () => {
+        const batch = writeBatch(db)
+        let count = 0
+        for (const row of valid) {
+          const value = (field: string) => String(row[map[field] || field] ?? '').trim()
+          if (type === 'classes') {
+            const code = value('class_code')
+            const id = `class_${code.toLowerCase().replace(/[^a-z0-9]+/g, '')}`
+            const teacher = school.users.find((user) => user.email.toLowerCase() === String(row.class_teacher_email ?? '').trim().toLowerCase())
+            batch.set(doc(db, 'classes', id), { schoolId: 'oakridge', code, name: `Grade ${code}`, grade: value('grade'), section: value('section'), room: value('room') || 'TBD', leadTeacherId: teacher?.id ?? '', teacherIds: teacher ? [teacher.id] : [], importBatch: true })
+            count += 1
+          } else if (type === 'students') {
+            const room = school.classes.find((item) => item.code === value('class_code'))
+            batch.set(doc(db, 'students', value('student_id')), { schoolId: 'oakridge', studentCode: value('student_id'), fullName: value('full_name'), classId: room?.id ?? '', rollNo: Number(value('roll_no') || 0), parentUids: [], userId: null, importBatch: true })
+            count += 1
           }
         }
-        count += 1
-      }
+        if (type === 'classes' || type === 'students') {
+          await batch.commit()
+          await updateDoc(doc(db, 'schoolSummary', 'oakridge'), type === 'classes' ? { classCount: increment(count) } : { studentCount: increment(count) }).catch(() => undefined)
+        }
+        if (type === 'teachers' || type === 'parents') {
+          for (const row of valid) {
+            const value = (field: string) => String(row[map[field] || field] ?? '').trim()
+            const email = value(type === 'teachers' ? 'teacher_email' : 'parent_email')
+            const known = school.users.find((user) => user.email.toLowerCase() === email.toLowerCase() && !user.id.startsWith('uid_') && !user.id.startsWith('import_'))
+            let id = known?.id ?? ''
+            if (!id && createLogins) {
+              const secondary = initializeApp(getApp().options, `import-${Date.now()}-${count}`)
+              const secondaryAuth = getAuth(secondary)
+              try {
+                if (import.meta.env.VITE_USE_EMULATORS === 'true') connectAuthEmulator(secondaryAuth, 'http://127.0.0.1:9099', { disableWarnings: true })
+                try {
+                  const cred = await createUserWithEmailAndPassword(secondaryAuth, email, 'OakridgeDemo!26')
+                  id = cred.user.uid
+                } catch (error) {
+                  const code = typeof error === 'object' && error && 'code' in error ? String((error as { code: string }).code) : ''
+                  if (code !== 'auth/email-already-in-use') throw error
+                  const cred = await signInWithEmailAndPassword(secondaryAuth, email, 'OakridgeDemo!26')
+                  id = cred.user.uid
+                }
+              } catch {
+                skipped.push(`${email}: that login already exists and could not be matched, so the row was skipped.`)
+              } finally {
+                await deleteApp(secondary).catch(() => undefined)
+              }
+            } else if (!id) {
+              skipped.push(`${email}: no diary login was found, so the row was skipped.`)
+            }
+            if (!id) continue
+            const codes = String(row.class_codes ?? '').split(';').map((item) => item.trim()).filter(Boolean)
+            const classIds = codes.map((code) => school.classes.find((room) => room.code === code)?.id).filter((item): item is string => Boolean(item))
+            const childCodes = value('student_ids').split(';').map((item) => item.trim()).filter(Boolean)
+            const children = childCodes.map((code) => school.students.find((student) => student.studentCode === code || student.id === code)).filter((item): item is NonNullable<typeof item> => Boolean(item))
+            await setDoc(doc(db, 'users', id), {
+              email, displayName: value('full_name'), role: type === 'teachers' ? 'teacher' : 'parent', initials: 'IM', color: '#2563EB', schoolId: 'oakridge', active: true,
+              classIds, childIds: children.map((student) => student.id), childClassIds: [...new Set(children.map((student) => student.classId))], studentId: null, phone: null,
+            })
+            if (type === 'parents') {
+              for (const student of children) await updateDoc(doc(db, 'students', student.id), { parentUids: [...new Set([...student.parentUids, id])] })
+            }
+            if (type === 'teachers') {
+              for (const roomId of classIds) {
+                const room = school.classes.find((item) => item.id === roomId)
+                if (room) await updateDoc(doc(db, 'classes', room.id), { leadTeacherId: id, teacherIds: [...new Set([...room.teacherIds, id])] })
+              }
+            }
+            count += 1
+          }
+        }
+        if (count > 0) await audit(uid, 'bulk_import', `${type}: ${count} rows. ${SIMULATED}`)
+        setProgress(100)
+        toast(skipped.length ? `${count} ${type} rows imported. ${skipped.length} skipped.` : `${count} ${type} rows imported.`)
+        if (skipped.length) setFileError(skipped.join(' '))
+        school.refresh()
+        setStep(3)
+      })())
+    } catch (reason) {
+      setFileError(writeError(reason))
+      toast(writeError(reason))
+    } finally {
+      setImporting(false)
     }
-    await audit(uid, 'bulk_import', `${type}: ${count} rows. ${SIMULATED}`)
-    setProgress(100)
-    toast(`${count} ${type} rows imported.`)
-    school.refresh()
-    setStep(3)
   }
 
   return (
@@ -245,7 +275,7 @@ export function ImportWizard() {
             </table>
           </div>
           <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={createLogins} onChange={(event) => setCreateLogins(event.target.checked)} /> Create demo logins (password OakridgeDemo!26)</label>
-          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white" onClick={() => void commit()}>Import valid rows</button>
+          <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-60" disabled={importing} onClick={() => void commit()}>{importing ? 'Importing…' : 'Import valid rows'}</button>
           {progress ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${progress}%` }} /></div> : null}
         </Card>
       ) : null}

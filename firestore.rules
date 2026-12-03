@@ -200,12 +200,17 @@ service cloud.firestore {
     function meetingReply() {
       let data = request.resource.data;
       return isParent()
-        && person(data.uid).role == 'principal'
+        && data.meetingId is string
         && data.title in ['Meeting accepted', 'Meeting declined']
         && data.priority == 'action'
         && data.href == '/meetings'
         && data.readAt == null
-        && data.schoolId == me().schoolId;
+        && data.schoolId == me().schoolId
+        && data.deliveryLabel == 'In-app only. No email, SMS, or WhatsApp was sent.'
+        && exists(/databases/$(database)/documents/meetings/$(data.meetingId))
+        && get(/databases/$(database)/documents/meetings/$(data.meetingId)).data.parentId == request.auth.uid
+        && get(/databases/$(database)/documents/meetings/$(data.meetingId)).data.scheduledBy == data.uid
+        && person(data.uid).role in ['principal', 'teacher'];
     }
 
     match /meta/{id} {

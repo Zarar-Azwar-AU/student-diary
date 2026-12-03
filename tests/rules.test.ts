@@ -443,4 +443,25 @@ describe('privacy boundaries from the live report', () => {
       if (!receipt.exists() || receipt.data()?.signature !== 'Ayesha Siddiqui') throw new Error('parent signature was not stored')
     })
   })
+
+  it('lets a parent notify the teacher who scheduled their meeting', async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'meetings/meet_tahira'), {
+        schoolId: 'oakridge', classId: 'class_5b', title: 'Check-in', studentId: 'stu_saad',
+        parentId: 'parent_ayesha', teacherId: 'teacher_tahira', scheduledBy: 'teacher_tahira',
+        startsAt: '2026-12-04T10:00:00.000Z', endsAt: '2026-12-04T10:20:00.000Z',
+        location: 'Room 104', agenda: 'A short check-in.', response: 'pending', updatedAt: '2026-12-02T00:00:00.000Z',
+      })
+    })
+    const ayesha = env.authenticatedContext('parent_ayesha').firestore()
+    const notice = {
+      schoolId: 'oakridge', uid: 'teacher_tahira', meetingId: 'meet_tahira', classId: 'class_5b',
+      priority: 'action', title: 'Meeting accepted',
+      body: 'A parent accepted a meeting. In-app only. No email, SMS, or WhatsApp was sent.',
+      href: '/meetings', readAt: null, deliveryLabel: 'In-app only. No email, SMS, or WhatsApp was sent.',
+      createdAt: '2026-12-02T00:00:00.000Z',
+    }
+    await assertSucceeds(setDoc(doc(ayesha, 'notifications/meet_reply'), notice))
+    await assertFails(setDoc(doc(ayesha, 'notifications/meet_wrong'), { ...notice, uid: 'teacher_omar' }))
+  })
 })
