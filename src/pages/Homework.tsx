@@ -34,6 +34,11 @@ export function HomeworkList() {
         ) : null}
       </div>
       {profile?.role === 'teacher' ? <Composer /> : null}
+      {(school.loading || school.refreshing) && items.length === 0 ? (
+        <div className="grid gap-3" aria-hidden="true">
+          {[0, 1, 2].map((item) => <div key={item} className="h-28 animate-pulse rounded-2xl bg-[var(--surface-2)]" />)}
+        </div>
+      ) : null}
       <div className="grid gap-3">
         {items.map((item) => {
           const mine = school.submissions.find((row) => row.homeworkId === item.id && row.studentId === focusId)
@@ -110,6 +115,76 @@ function Composer() {
   )
 }
 
+function ClassQuestions({ homeworkId, classId, teacherId }: { homeworkId: string; classId: string; teacherId: string }) {
+  const school = useSchool()
+  const students = school.students.filter((student) => student.classId === classId)
+  const ids = [...new Set([...students.map((student) => student.id), ...school.submissions.filter((row) => row.homeworkId === homeworkId).map((row) => row.studentId)])]
+  if ((school.loading || school.refreshing) && ids.length === 0) return <div className="mt-3 h-24 animate-pulse rounded-xl bg-[var(--surface-2)]" aria-hidden="true" />
+  if (ids.length === 0) return <p className="mt-2 text-sm text-[var(--muted)]">No students are on this homework yet.</p>
+  return <div className="mt-3 space-y-3">{ids.map((studentId) => <StudentThread key={studentId} homeworkId={homeworkId} classId={classId} teacherId={teacherId} studentId={studentId} />)}</div>
+}
+
+function StudentThread({ homeworkId, classId, teacherId, studentId }: { homeworkId: string; classId: string; teacherId: string; studentId: string }) {
+  const school = useSchool()
+  const { uid, profile } = useSession()
+  const toast = useToast()
+  const student = school.students.find((row) => row.id === studentId)
+  const [messages, setMessages] = useState<{ id: string; authorId: string; body: string; createdAt: string }[]>([])
+  const [note, setNote] = useState('')
+  const [body, setBody] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    return onSnapshot(query(collection(db, 'homework', homeworkId, 'threads', studentId, 'messages'), orderBy('createdAt')), (snap) => {
+      setNote('')
+      setMessages(snap.docs.map((row) => ({ id: row.id, ...(row.data() as { authorId: string; body: string; createdAt: string }) })))
+    }, () => {
+      setMessages([])
+      setNote('This thread is not available.')
+    })
+  }, [homeworkId, studentId])
+  return (
+    <section className="rounded-xl border border-[var(--border)] p-3">
+      <h3 className="font-semibold">{student?.fullName ?? studentId}</h3>
+      {note ? <p className="mt-1 text-sm text-[var(--danger)]" role="alert">{note}</p> : null}
+      <div className="mt-2 space-y-2">
+        {messages.length === 0 && !note ? <p className="text-sm text-[var(--muted)]">No messages yet.</p> : null}
+        {messages.map((message) => (
+          <article key={message.id}>
+            <p className="text-xs font-bold">{message.authorId === teacherId ? 'Teacher' : 'Student'} · {when(message.createdAt)}</p>
+            <p>{message.body}</p>
+          </article>
+        ))}
+      </div>
+      <form className="mt-2 space-y-2" onSubmit={(event) => {
+        event.preventDefault()
+        if (!uid) return
+        if (body.trim().length < 2) { setError('Write a short reply first.'); return }
+        setError('')
+        setSending(true)
+        void withTimeout((async () => {
+          let notifyUid = student?.userId || student?.parentUids.find(Boolean) || ''
+          if (!notifyUid) {
+            const snap = await getDoc(doc(db, 'students', studentId))
+            const data = snap.data() as { userId?: string | null; parentUids?: string[] } | undefined
+            notifyUid = data?.userId || data?.parentUids?.find(Boolean) || ''
+          }
+          if (!notifyUid) throw new Error('There is no guardian or student account to notify.')
+          await sendMessage({
+            homeworkId, studentId, authorId: uid, body: body.trim(), classId, notifyUid,
+            title: `${profile?.displayName ?? 'Teacher'} replied`,
+            href: `/homework/${homeworkId}?student=${studentId}`,
+          })
+        })()).then(() => { setBody(''); toast('Sent in the private thread. No email was sent.') }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setSending(false))
+      }}>
+        <textarea className={inputClass} value={body} onChange={(event) => setBody(event.target.value)} aria-label={`Reply to ${student?.fullName ?? studentId}`} />
+        {error ? <p className="text-sm text-[var(--danger)]" role="alert">{error}</p> : null}
+        <button type="submit" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-60" disabled={sending}>{sending ? 'Sending…' : 'Send'}</button>
+      </form>
+    </section>
+  )
+}
+
 export function HomeworkDetail() {
   const { id = '' } = useParams()
   const [params] = useSearchParams()
@@ -129,7 +204,7 @@ export function HomeworkDetail() {
     void getDoc(doc(db, 'homework', id, 'media', 'main')).then((snap) => setPhoto((snap.data()?.imageDataUrl as string | undefined) ?? null)).catch(() => setPhoto(null))
   }, [id, item?.hasImage])
   useEffect(() => {
-    if (!id || !studentId) return
+    if (!id || !studentId || profile?.role === 'teacher' || profile?.role === 'principal') return
     return onSnapshot(query(collection(db, 'homework', id, 'threads', studentId, 'messages'), orderBy('createdAt')), (snap) => {
       setThreadNote('')
       setMessages(snap.docs.map((row) => ({ id: row.id, ...(row.data() as { authorId: string; body: string; createdAt: string }) })))
@@ -137,7 +212,7 @@ export function HomeworkDetail() {
       setMessages([])
       setThreadNote('This private thread is not available for this homework.')
     })
-  }, [id, studentId])
+  }, [id, studentId, profile?.role])
   if (!item) return <p>That homework item is not in the loaded diary.</p>
   const mine = school.submissions.find((row) => row.homeworkId === id && row.studentId === (profile?.studentId ?? ''))
   return (
@@ -174,16 +249,23 @@ export function HomeworkDetail() {
       <Card>
         <h2 className="font-semibold">Private Q&A</h2>
         <p className="text-xs text-[var(--muted)]">Visible only to this student, their teacher, and linked parents.</p>
-        {threadNote ? <p className="mt-2 text-sm text-[var(--danger)]" role="alert">{threadNote}</p> : null}
-        <div className="mt-3 space-y-2">
-          {messages.map((message) => (
-            <article key={message.id} className={`rounded-xl border p-3 ${message.authorId === item.teacherId ? 'border-l-4 border-l-[var(--teal)]' : 'border-[var(--border)]'}`}>
-              <p className="text-xs font-bold">{message.authorId === item.teacherId ? 'Teacher' : 'Student'} · {when(message.createdAt)}</p>
-              <p>{message.body}</p>
-            </article>
-          ))}
-        </div>
-        {profile?.role === 'student' || (profile?.role === 'teacher' && studentId) ? (
+        {profile?.role === 'teacher' || profile?.role === 'principal' ? (
+          <ClassQuestions homeworkId={id} classId={item.classId} teacherId={item.teacherId} />
+        ) : null}
+        {profile?.role === 'teacher' || profile?.role === 'principal' ? null : (
+          <>
+            {threadNote ? <p className="mt-2 text-sm text-[var(--danger)]" role="alert">{threadNote}</p> : null}
+            <div className="mt-3 space-y-2">
+              {messages.map((message) => (
+                <article key={message.id} className={`rounded-xl border p-3 ${message.authorId === item.teacherId ? 'border-l-4 border-l-[var(--teal)]' : 'border-[var(--border)]'}`}>
+                  <p className="text-xs font-bold">{message.authorId === item.teacherId ? 'Teacher' : 'Student'} · {when(message.createdAt)}</p>
+                  <p>{message.body}</p>
+                </article>
+              ))}
+            </div>
+          </>
+        )}
+        {profile?.role === 'student' ? (
           <form className="mt-3 space-y-2" onSubmit={(event) => {
             event.preventDefault()
             if (body.trim().length < 2 || !uid || !item) { setSendError('Write a short message first.'); return }

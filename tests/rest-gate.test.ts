@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { beginScreenRead, fetchDiaryRest, restCoolingDown, type RestStorage } from '../src/lib/restGate'
+import { briefFields, writeError } from '../src/lib/write'
 
 function memory(): RestStorage {
   const bag = new Map<string, string>()
@@ -44,5 +45,17 @@ describe('REST 429', () => {
     }, storage)
     expect(again).toBe(0)
     expect(skipped.skipped).toBe(true)
+  })
+
+  it('does not put an empty guardian list on a family brief', () => {
+    const base = { studentId: 'stu_saad', todayStatus: 'present' }
+    expect(briefFields([], base)).toEqual(base)
+    expect(briefFields(undefined, base)).toEqual(base)
+    expect(briefFields(['parent_ayesha'], base)).toEqual({ ...base, parentUids: ['parent_ayesha'] })
+  })
+
+  it('names a stalled write as the daily limit', () => {
+    expect(writeError(Object.assign(new Error('timed out'), { code: 'resource-exhausted' }))).toBe('Daily write limit reached, try later')
+    expect(writeError({ code: 'resource-exhausted', message: 'Quota exceeded.' })).toBe('Daily write limit reached, try later')
   })
 })

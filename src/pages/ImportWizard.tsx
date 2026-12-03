@@ -182,7 +182,7 @@ export function ImportWizard() {
                 await deleteApp(secondary).catch(() => undefined)
               }
             } else if (!id) {
-              skipped.push(`${email}: no diary login was found, so the row was skipped.`)
+              skipped.push(`${email}: skipped. Tick “Create demo logins” to add someone who does not already have a diary login.`)
             }
             if (!id) continue
             const codes = String(row.class_codes ?? '').split(';').map((item) => item.trim()).filter(Boolean)
@@ -275,6 +275,7 @@ export function ImportWizard() {
             </table>
           </div>
           <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={createLogins} onChange={(event) => setCreateLogins(event.target.checked)} /> Create demo logins (password OakridgeDemo!26)</label>
+          <p className="text-sm text-[var(--muted)]">New teacher and parent emails are skipped unless this is ticked. People who already have a login are matched to that account.</p>
           <button type="button" className="mt-3 min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white disabled:opacity-60" disabled={importing} onClick={() => void commit()}>{importing ? 'Importing…' : 'Import valid rows'}</button>
           {progress ? <div className="mt-2 h-2 rounded-full bg-[var(--surface-2)]"><span className="block h-2 rounded-full bg-[var(--fill)]" style={{ width: `${progress}%` }} /></div> : null}
         </Card>

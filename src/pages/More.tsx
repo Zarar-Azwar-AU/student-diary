@@ -10,7 +10,7 @@ import { SIMULATED } from '../lib/types'
 import { clearDiaryCache } from '../lib/snapshot'
 import { resetDemoData } from '../seed/reset'
 import { Badge, Card, Field, Modal, inputClass, statusTone, useToast } from '../components/ui'
-import { arrayUnion, doc, setDoc, updateDoc } from 'firebase/firestore'
+import { arrayUnion, collection, doc, getDoc, getDocs, limit, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore'
 
 function SignPad() {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -113,19 +113,31 @@ function AnnouncementForm() {
         if (body.trim().length < 10) { setError('Write a notice of at least 10 characters.'); return }
         const scope = profile?.role === 'teacher' ? 'class' : 'school'
         const classId = profile?.role === 'teacher' ? profile.classIds[0] : null
-        const parentIds = scope === 'school'
-          ? school.users.filter((user) => user.role === 'parent').map((user) => user.id)
-          : [...new Set(school.students.filter((student) => student.classId === classId).flatMap((student) => student.parentUids.filter(Boolean)))]
-        if (parentIds.length === 0 && school.loading) { setError('Guardians are still loading. Wait a moment, then publish.'); return }
-        if (parentIds.length === 0) { setError('No guardians are loaded, so this circular cannot notify families yet.'); return }
-        const published = title.trim()
         setError('')
         setPosting(true)
-        void withTimeout(createAnnouncement({
-          scope, classId, title: published, body: body.trim(), requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid, audienceCount: parentIds.length,
-        }).then((announcementId) => notifyMany(parentIds.map((parentUid) => ({
-          uid: parentUid, classId, kind: 'circular' as const, priority: requiresAck ? 'action' : 'fyi', title: `Circular: ${published}`, body: 'A new circular is in the diary.', href: '/circulars',
-        }))).then(() => announcementId)).then((announcementId) => audit(uid, 'circular.publish', published, { classId: scope === 'class' ? classId : null, announcementId }))).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setPosting(false))
+        void withTimeout((async () => {
+          const loaded = scope === 'school'
+            ? school.users.filter((user) => user.role === 'parent').map((user) => user.id)
+            : [...new Set(school.students.filter((student) => student.classId === classId).flatMap((student) => student.parentUids.filter(Boolean)))]
+          let parentIds = loaded
+          if (parentIds.length === 0 && scope === 'school') {
+            const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', 'oakridge'), orderBy('displayName'), limit(200)))
+            parentIds = snap.docs.filter((row) => row.data().role === 'parent').map((row) => row.id)
+          }
+          if (parentIds.length === 0 && scope === 'class' && classId) {
+            const snap = await getDocs(query(collection(db, 'students'), where('classId', '==', classId), limit(40)))
+            parentIds = [...new Set(snap.docs.flatMap((row) => ((row.data().parentUids as string[] | undefined) ?? []).filter(Boolean)))]
+          }
+          if (parentIds.length === 0) throw new Error('No guardians were found for this circular.')
+          const published = title.trim()
+          const announcementId = await createAnnouncement({
+            scope, classId, title: published, body: body.trim(), requiresAck: profile?.role === 'principal' && requiresAck, authorId: uid, audienceCount: parentIds.length,
+          })
+          await notifyMany(parentIds.map((parentUid) => ({
+            uid: parentUid, classId, kind: 'circular' as const, priority: requiresAck ? 'action' : 'fyi', title: `Circular: ${published}`, body: 'A new circular is in the diary.', href: '/circulars',
+          })))
+          await audit(uid, 'circular.publish', published, { classId: scope === 'class' ? classId : null, announcementId })
+        })()).then(() => { toast('Circular published. No email was sent.'); setTitle(''); setBody(''); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setPosting(false))
       }}>
         <input className={inputClass} placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
         <textarea className={inputClass} placeholder="Notice" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Notice" />
@@ -153,6 +165,7 @@ export function Meetings() {
   return (
     <div className="space-y-4">
       <h1 className="text-3xl font-bold text-[var(--navy)]">Meetings</h1>
+      {(school.loading || school.refreshing) && school.meetings.length === 0 ? <div className="h-24 animate-pulse rounded-2xl bg-[var(--surface-2)]" aria-hidden="true" /> : null}
       {school.meetings.map((meeting) => (
         <Card key={meeting.id}>
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -178,21 +191,31 @@ export function Meetings() {
             if (!uid) return
             if (school.loading && school.students.length === 0) { setError('The class list is still loading.'); return }
             const chosenId = studentId || school.students[0]?.id || ''
-            const student = school.students.find((item) => item.id === chosenId)
-            if (!student) { setError('Choose a student.'); return }
-            const parentId = student.parentUids.find((id) => Boolean(id))
-            if (!parentId) { setError('That student has no guardian yet, so the invitation cannot be sent.'); return }
-            const room = school.classes.find((item) => item.id === student.classId)
-            const teacher = teacherId || (profile.role === 'teacher' ? uid : room?.leadTeacherId ?? '')
-            if (!date || !time || !location || !teacher) { setError('Add a date, time, place, and teacher.'); return }
-            if (title.trim().length < 3) { setError('Use a title of at least 3 characters.'); return }
-            const start = new Date(`${date}T${time}:00`).toISOString()
+            const listed = school.students.find((item) => item.id === chosenId)
+            if (!listed && !chosenId) { setError('Choose a student.'); return }
             setError('')
             setSending(true)
-            void withTimeout(createMeeting({
-              classId: student.classId, title: title.trim(), studentId: student.id, parentId, teacherId: teacher, scheduledBy: uid,
-              startsAt: start, endsAt: start, location, agenda: 'A short check-in.',
-            }).then(() => notifyMany([{ uid: parentId, classId: student.classId, kind: 'meeting', priority: 'action', title: `Meeting: ${title.trim()}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])).then(() => audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id }))).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setSending(false))
+            void withTimeout((async () => {
+              let student = listed
+              if (!student?.parentUids.some(Boolean) && chosenId) {
+                const snap = await getDoc(doc(db, 'students', chosenId))
+                if (snap.exists()) student = { ...(snap.data() as NonNullable<typeof listed>), id: snap.id }
+              }
+              if (!student) throw new Error('Choose a student.')
+              const parentId = (student.parentUids ?? []).find((id) => Boolean(id))
+              if (!parentId) throw new Error('That student has no guardian yet, so the invitation cannot be sent.')
+              const room = school.classes.find((item) => item.id === student.classId)
+              const teacher = teacherId || (profile.role === 'teacher' ? uid : room?.leadTeacherId ?? '')
+              if (!date || !time || !location || !teacher) throw new Error('Add a date, time, place, and teacher.')
+              if (title.trim().length < 3) throw new Error('Use a title of at least 3 characters.')
+              const start = new Date(`${date}T${time}:00`).toISOString()
+              await createMeeting({
+                classId: student.classId, title: title.trim(), studentId: student.id, parentId, teacherId: teacher, scheduledBy: uid,
+                startsAt: start, endsAt: start, location, agenda: 'A short check-in.',
+              })
+              await notifyMany([{ uid: parentId, classId: student.classId, kind: 'meeting', priority: 'action', title: `Meeting: ${title.trim()}`, body: 'Accept or decline in Meetings.', href: '/meetings' }])
+              await audit(uid, 'meeting.schedule', title.trim(), { classId: student.classId, studentId: student.id })
+            })()).then(() => { toast('Invitation stored. No email was sent.'); school.refresh() }).catch((reason: unknown) => setError(writeError(reason))).finally(() => setSending(false))
           }}>
             <input className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
             <select className={inputClass} value={studentId} onChange={(event) => setStudentId(event.target.value)} aria-label="Student">{school.students.map((student) => <option key={student.id} value={student.id}>{student.fullName}</option>)}</select>

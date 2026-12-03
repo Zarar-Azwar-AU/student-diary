@@ -2,6 +2,7 @@ import { addDoc, collection, doc, getDoc, increment, setDoc, updateDoc, writeBat
 import { compressDiaryImage } from './images'
 import { db } from './firebase'
 import { SCHOOL_ID, SIMULATED, type AttendanceMark, type AttendanceStatus } from './types'
+import { briefFields } from './write'
 
 function book(database?: Firestore) {
   return database ?? db
@@ -61,10 +62,9 @@ export async function saveAttendance(input: {
         note: next.note,
         recordedBy: input.actorId,
       })
-      batch.set(doc(store, 'familyBrief', student.id), {
-        schoolId: SCHOOL_ID, studentId: student.id, fullName: student.fullName, classId: input.classId,
-        parentUids: student.parentUids, todayStatus: next.status,
-      }, { merge: true })
+      batch.set(doc(store, 'familyBrief', student.id), briefFields(student.parentUids, {
+        schoolId: SCHOOL_ID, studentId: student.id, fullName: student.fullName, classId: input.classId, todayStatus: next.status,
+      }), { merge: true })
       const prev = input.previous[student.id]
       if (next.status !== 'absent' && next.status !== 'late') continue
       if (prev?.status === next.status) continue

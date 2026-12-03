@@ -124,7 +124,7 @@ function slicesFor(path: string, role: Role) {
   if (screen === 'admin') return ['users', 'students', 'classes', 'audit', 'meta'] as const
   if (screen === 'notes') return ['notes', 'kudos', 'students', 'classes'] as const
   if (screen === 'circulars') return ['announcements', 'reads', 'classes', 'users', 'students'] as const
-  if (screen === 'meetings') return ['meetings', 'students', 'classes'] as const
+  if (screen === 'meetings') return ['meetings', 'students', 'classes', 'users'] as const
   if (screen === 'attendance') return role === 'parent' || role === 'student' ? ['marks', 'students', 'classes'] as const : ['attendance', 'students', 'classes'] as const
   if (screen === 'homework' || screen === 'homework-detail') {
     return role === 'teacher' || role === 'principal' || role === 'admin'
@@ -550,6 +550,18 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
           partial.homework = snap?.exists() ? [{ id: snap.id, ...(snap.data() as HomeworkDoc) }] : []
           return
         }
+        if ((role === 'student' || role === 'parent') && ownIds.length) {
+          const cardSnap = role === 'student'
+            ? await getDocs(query(collection(db, 'diaryCards'), where('studentId', '==', ownIds[0]), limit(8)))
+            : await getDocs(query(collection(db, 'diaryCards'), where('studentId', 'in', ownIds.slice(0, 10)), limit(12)))
+          const cards = rows<DiaryCard>(cardSnap)
+          const docs = await Promise.all(cards.map((card) => getDoc(doc(db, 'homework', card.homeworkId))))
+          partial.homework = docs.map((snap, index) => snap.exists()
+            ? { id: snap.id, ...(snap.data() as HomeworkDoc) }
+            : { id: cards[index].homeworkId, schoolId: cards[index].schoolId, classId: cards[index].classId, teacherId: '', subject: cards[index].subject, title: cards[index].title, instructions: '', dueAt: cards[index].dueAt, hasImage: cards[index].hasImage, createdAt: cards[index].dueAt })
+          partial.submissions = cards.map((card) => ({ homeworkId: card.homeworkId, studentId: card.studentId, state: card.state, completedAt: card.state === 'complete' ? card.dueAt : null, flagReason: null }))
+          return
+        }
         if (role === 'principal' || role === 'admin') {
           partial.homework = await rows<HomeworkDoc>(await getDocs(query(collection(db, 'homework'), where('schoolId', '==', SCHOOL_ID), limit(homeworkLimit))))
         } else if (classIds.length === 1) {
@@ -596,7 +608,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       })())
 
       if (need.has('users')) jobs.push((async () => {
-        const userLimit = path.startsWith('/admin') || path.startsWith('/circulars') ? 200 : PAGE
+        const userLimit = path.startsWith('/admin') || path.startsWith('/circulars') || path.startsWith('/meetings') ? 200 : PAGE
         const snap = await getDocs(query(collection(db, 'users'), where('schoolId', '==', SCHOOL_ID), orderBy('displayName'), limit(userLimit)))
         userCursor.current = snap.docs.at(-1) ?? null
         if (!cancel) setHasMoreUsers(snap.size === userLimit)

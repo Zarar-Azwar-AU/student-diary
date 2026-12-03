@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { saveAttendance, cycleStatus } from '../lib/actions'
+import { withTimeout, writeError } from '../lib/write'
 import { dayLabel } from '../lib/format'
 import { useSchool } from '../lib/school'
 import { useSession } from '../lib/session'
@@ -26,23 +27,28 @@ export function Attendance() {
     for (const mark of Object.values(marks)) counts[mark.status] += 1
   }
   const readOnly = profile?.role !== 'teacher'
+  const rosterReady = roster.length > 0 && roster.some((student) => student.rollNo > 0)
 
   async function save() {
     if (!uid) return
+    if (!rosterReady) {
+      toast('The class roll is still loading.')
+      return
+    }
     setBusy(true)
     try {
-      const notified = await saveAttendance({
+      const notified = await withTimeout(saveAttendance({
         classId: activeClass,
         date: school.today,
         marks,
         previous: existing?.marks ?? {},
         actorId: uid,
         students: roster.map((student) => ({ id: student.id, fullName: student.fullName, parentUids: student.parentUids })),
-      })
+      }))
       toast(`Saved. ${notified} guardian notices stored. No email or SMS was sent.`)
       school.refresh()
     } catch (reason) {
-      toast(reason instanceof Error ? reason.message : 'Could not save attendance.')
+      toast(writeError(reason))
     } finally {
       setBusy(false)
     }
@@ -72,10 +78,14 @@ export function Attendance() {
       {!readOnly ? (
         <div className="flex flex-wrap gap-2">
           <button type="button" className="min-h-11 rounded-[10px] border border-[var(--border)] px-3 font-semibold" onClick={() => setMarks(Object.fromEntries(roster.map((student) => [student.id, { status: 'present' as const, note: marks[student.id]?.note ?? '' }])))}>Mark all present</button>
-          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white shadow-[var(--glow)] disabled:opacity-60" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save & notify parents'}</button>
+          <button type="button" className="min-h-11 rounded-[10px] bg-[var(--fill)] px-4 font-semibold text-white shadow-[var(--glow)] disabled:opacity-60" disabled={busy || !rosterReady} onClick={() => void save()}>{busy ? 'Saving…' : rosterReady ? 'Save & notify parents' : 'Loading roll…'}</button>
         </div>
       ) : <p className="text-sm text-[var(--muted)]">This roster is read-only for your role.</p>}
-      {profile?.role === 'student' || profile?.role === 'parent' ? null : <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      {profile?.role === 'student' || profile?.role === 'parent' ? null : !rosterReady ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-hidden="true">
+          {[0, 1, 2, 3].map((item) => <div key={item} className="h-36 animate-pulse rounded-2xl bg-[var(--surface-2)]" />)}
+        </div>
+      ) : <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {roster.map((student) => {
           const status = marks[student.id]?.status ?? null
           return (
